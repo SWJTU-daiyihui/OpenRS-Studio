@@ -1,0 +1,32 @@
+# Build directories
+/build/
+/build-*/
+/out/
+
+# Runtime & release outputs
+/artifacts/
+/results/
+/dist/
+
+# Visual Studio / IDE user state
+/.vs/
+/.vscode/
+CMakeUserPresets.json
+*.user
+*.suo
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+
+# GDAL & raster sidecar / transient artifacts
+*.ovr
+*.aux.xml
+*.msk
+*.enp
+*.tmp
+*.arithmetic-*
+
+# OS metadata
+.DS_Store
+Thumbs.db
