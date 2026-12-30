@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "PipelineEngine.h"
 #include "RasterCanvas.h"
 #include "ThemeManager.h"
 
@@ -102,12 +103,30 @@ struct CommandLine {
     bool rgb = false;
     bool showMetadata = false;
     bool showSpectral = false;
+    bool showLegend = false;
     ThemeMode themeMode = ThemeMode::Dark;
+
     bool hasRasterArgument = false;
     QString rasterPath;
+
     bool hasSwipeRasterArgument = false;
     QString swipeRasterPath;
     double swipeRatio = 0.5;
+
+    bool hasOverlayVectorArgument = false;
+    QString overlayVectorPath;
+
+    bool hasExportMapArgument = false;
+    QString exportMapPath;
+    QString mapTitle;
+
+    bool hasPipelineArgument = false;
+    QString pipelinePath;
+    QString pipelineInputPath;
+    QString pipelineSecondaryInputPath;
+    QString pipelineBatchDir;
+    QString pipelineOutputDir;
+
     bool hasScreenshotArgument = false;
     QString screenshotPath;
 };
@@ -124,6 +143,7 @@ CommandLine parseArguments(const QStringList& args) {
     command.rgb = args.contains(QStringLiteral("--rgb"));
     command.showMetadata = args.contains(QStringLiteral("--show-metadata"));
     command.showSpectral = args.contains(QStringLiteral("--show-spectral"));
+    command.showLegend = args.contains(QStringLiteral("--show-legend"));
 
     const QString themeArg = argumentValue(args, QStringLiteral("--theme"));
     if (!themeArg.isEmpty()) {
@@ -151,12 +171,89 @@ CommandLine parseArguments(const QStringList& args) {
         }
     }
 
+    const int overlayIndex = args.indexOf(QStringLiteral("--overlay-vector"));
+    if (overlayIndex >= 0 && overlayIndex + 1 < args.size()) {
+        command.hasOverlayVectorArgument = true;
+        command.overlayVectorPath = args[overlayIndex + 1];
+    }
+
+    const int exportMapIndex = args.indexOf(QStringLiteral("--export-map"));
+    if (exportMapIndex >= 0 && exportMapIndex + 1 < args.size()) {
+        command.hasExportMapArgument = true;
+        command.exportMapPath = args[exportMapIndex + 1];
+    }
+    command.mapTitle = argumentValue(args, QStringLiteral("--map-title"));
+
+    const int pipelineIndex = args.indexOf(QStringLiteral("--pipeline"));
+    if (pipelineIndex >= 0 && pipelineIndex + 1 < args.size()) {
+        command.hasPipelineArgument = true;
+        command.pipelinePath = args[pipelineIndex + 1];
+    }
+    command.pipelineInputPath = argumentValue(args, QStringLiteral("--input"), command.rasterPath);
+    command.pipelineSecondaryInputPath = argumentValue(args, QStringLiteral("--secondary-input"));
+    command.pipelineBatchDir = argumentValue(args, QStringLiteral("--batch-dir"));
+    command.pipelineOutputDir = argumentValue(
+        args, QStringLiteral("--output-dir"),
+        QDir::current().filePath(QStringLiteral("results/pipeline_cli")));
+
     const int screenshotIndex = args.indexOf(QStringLiteral("--screenshot"));
     if (screenshotIndex >= 0 && screenshotIndex + 1 < args.size()) {
         command.hasScreenshotArgument = true;
         command.screenshotPath = args[screenshotIndex + 1];
     }
     return command;
+}
+
+int runHeadlessPipeline(const CommandLine& command) {
+    QString error;
+    if (!command.pipelineBatchDir.trimmed().isEmpty()) {
+        BatchPipelineReport report;
+        const bool ok = runBatchJsonPipeline(
+            command.pipelinePath, command.pipelineBatchDir, command.pipelineOutputDir,
+            &report, &error);
+        if (!ok) {
+            std::cerr << "PIPELINE_FAILED: " << error.toUtf8().constData() << "\n";
+            return 10;
+        }
+        std::cout << report.summaryText().toUtf8().constData() << "\n"
+                  << "PIPELINE_OK mode=batch files=" << report.succeededFiles
+                  << " elapsed_ms=" << report.totalElapsedMs << "\n";
+        return 0;
+    }
+
+    if (command.pipelineInputPath.trimmed().isEmpty()) {
+        std::cerr << "PIPELINE_FAILED: missing --input <raster> or --batch-dir <dir>\n";
+        return 10;
+    }
+
+    PipelineRunContext ctx;
+    ctx.inputPath = command.pipelineInputPath;
+    ctx.secondaryInputPath = command.pipelineSecondaryInputPath;
+    ctx.outputDirectory = command.pipelineOutputDir;
+    QString workDir = QDir::currentPath();
+    if (!QFileInfo::exists(QDir(workDir).filePath(QStringLiteral("samples")))) {
+        for (const QString& rel : {QStringLiteral("."), QStringLiteral(".."), QStringLiteral("../..")}) {
+            const QString cand = QDir(QCoreApplication::applicationDirPath()).filePath(rel);
+            if (QFileInfo::exists(QDir(cand).filePath(QStringLiteral("samples")))) {
+                workDir = QDir::cleanPath(cand);
+                break;
+            }
+        }
+    }
+    ctx.workingDirectory = workDir;
+    ctx.overwriteExisting = true;
+
+    PipelineRunReport report;
+    const bool ok = runJsonPipeline(command.pipelinePath, ctx, &report, &error);
+    if (!ok) {
+        std::cerr << "PIPELINE_FAILED: " << error.toUtf8().constData() << "\n";
+        return 10;
+    }
+    std::cout << report.summaryText().toUtf8().constData() << "\n"
+              << "PIPELINE_OK steps=" << report.steps.size()
+              << " final=" << report.finalOutputPath.toUtf8().constData()
+              << " elapsed_ms=" << report.totalElapsedMs << "\n";
+    return 0;
 }
 
 int prepareRasterForSmoke(CommandLine* command, std::unique_ptr<QTemporaryDir>* overviewTestDir) {
@@ -303,16 +400,29 @@ void scheduleSmoke(QApplication& app, MainWindow& window, const CommandLine& com
             }
         }
 
-        // smokeCheck() 内部计算统计量会将统计面板置顶；截图前重新按命令行要求激活指定右侧面板。
         if (command.showMetadata) {
             window.showMetadataPanel();
         }
         if (command.showSpectral) {
             window.showSpectralPanel();
         }
+        if (command.showLegend) {
+            window.setThematicLegendVisible(true);
+        }
         QApplication::processEvents();
         window.repaint();
         QApplication::processEvents();
+
+        if (command.hasExportMapArgument) {
+            if (!window.exportCartographicMapToFile(command.exportMapPath, command.mapTitle, false)) {
+                std::cerr << "Failed to export publication map: "
+                          << command.exportMapPath.toUtf8().constData() << "\n";
+                app.exit(11);
+                return;
+            }
+            std::cout << "MAP_EXPORT_OK path="
+                      << command.exportMapPath.toUtf8().constData() << "\n";
+        }
 
         if (command.hasScreenshotArgument) {
             QFileInfo outInfo(command.screenshotPath);
@@ -341,7 +451,14 @@ int runGui(QApplication& app, const CommandLine& command) {
     MainWindow window;
     window.setThemeMode(command.themeMode);
     window.resize(1440, 900);
-    window.show();
+
+    // 纯命令行专题制图导出（未开启交互且无 --smoke 时无需弹出窗口或阻塞事件循环）
+    const bool headlessMapOnly = command.hasExportMapArgument &&
+                                 !command.smoke &&
+                                 !command.hasScreenshotArgument;
+    if (!headlessMapOnly) {
+        window.show();
+    }
 
     if (!command.rasterPath.isEmpty() && !window.loadRaster(command.rasterPath, false)) {
         return 3;
@@ -353,12 +470,31 @@ int runGui(QApplication& app, const CommandLine& command) {
         !window.setSwipeRaster(command.swipeRasterPath, command.swipeRatio, false)) {
         return 3;
     }
+    if (command.hasOverlayVectorArgument &&
+        !window.loadVectorOverlay(command.overlayVectorPath, false)) {
+        return 3;
+    }
+    if (command.showLegend) {
+        window.setThematicLegendVisible(true);
+    }
     if (command.showMetadata) {
         window.showMetadataPanel();
     }
     if (command.showSpectral) {
         window.showSpectralPanel();
     }
+
+    if (headlessMapOnly) {
+        if (!window.exportCartographicMapToFile(command.exportMapPath, command.mapTitle, false)) {
+            std::cerr << "Failed to export publication map: "
+                      << command.exportMapPath.toUtf8().constData() << "\n";
+            return 11;
+        }
+        std::cout << "MAP_EXPORT_OK path="
+                  << command.exportMapPath.toUtf8().constData() << "\n";
+        return 0;
+    }
+
     if (command.smoke) {
         scheduleSmoke(app, window, command);
     }
@@ -372,6 +508,14 @@ int main(int argc, char** argv) {
 
     const QStringList args = app.arguments();
     CommandLine command = parseArguments(args);
+
+    GDALAllRegister();
+    CPLSetConfigOption("GDAL_FILENAME_IS_UTF8", "YES");
+
+    if (command.hasPipelineArgument) {
+        return runHeadlessPipeline(command);
+    }
+
     ThemeManager::apply(app, command.themeMode);
 
     ChineseUiTranslator chinese;
@@ -384,9 +528,6 @@ int main(int argc, char** argv) {
             ? QStringLiteral("Microsoft YaHei UI") : families.value(0);
         app.setFont(QFont(chosen, 10));
     }
-
-    GDALAllRegister();
-    CPLSetConfigOption("GDAL_FILENAME_IS_UTF8", "YES");
 
     if (command.smoke && !verifyGdal()) {
         std::cerr << "GDAL roundtrip failed\n";

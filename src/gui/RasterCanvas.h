@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RasterDocument.h"
+#include "ThematicOverlayTypes.h"
 
 #include <QImage>
 #include <QPoint>
@@ -26,39 +27,50 @@ class QPainter;
 
 // 交互式遥感影像视口画布：
 // 支持屏幕坐标与源像元坐标双向变换、滚轮锚点缩放与拖拽漫游、256×256 固定源格网分块、
-// 独立后台工作线程异步瓦片渲染、64 MB / 256 块双预算 LRU 瓦片缓存，以及双图层卷帘对比（Swipe Split-View）。
+// 独立后台工作线程异步瓦片渲染、64 MB / 256 块双预算 LRU 瓦片缓存、双图层卷帘对比（Swipe Split-View）、
+// 实时 OGR 矢量多边形图斑边界叠加及画布内嵌专题分类图例卡片。
 class RasterCanvas final : public QWidget {
 public:
     explicit RasterCanvas(QWidget* parent = nullptr);
     ~RasterCanvas() override;
 
-    // 绑定主显示影像文档（非拥有指针，由主窗口管理生命周期）。
     void setDocument(RasterDocument* document);
-    // 绑定卷帘对比副图层影像文档（传入 nullptr 关闭双图层卷帘对比）。
     void setSwipeDocument(RasterDocument* swipeDocument);
     bool isSwipeActive() const;
 
-    // 设置或读取卷帘分割线水平比例（限制在 [0.05, 0.95]）。
     void setSwipeRatio(double ratio);
     double swipeRatio() const { return swipeRatio_; }
 
-    // 切换显示模式（灰度 / RGB 合成 / 伪彩色）及 1 起始波段组合。
     void setDisplay(DisplayMode display, const std::array<int, 3>& bands);
-    // 自适应窗口完整居中显示整幅影像。
+    DisplayMode displayMode() const { return display_; }
+    std::array<int, 3> displayBands() const { return bands_; }
+
+    // 矢量多边形边界叠加控制
+    void setVectorOverlay(std::vector<CanvasVectorPolygon> polygons,
+                          const QString& layerName = QString());
+    void clearVectorOverlay();
+    bool hasVectorOverlay() const { return !vectorPolygons_.empty(); }
+    const std::vector<CanvasVectorPolygon>& vectorOverlay() const { return vectorPolygons_; }
+    QString vectorOverlayName() const { return vectorLayerName_; }
+    void setVectorFillEnabled(bool enabled);
+    bool isVectorFillEnabled() const { return fillVectorPolygons_; }
+
+    // 画布右下角专题分类图例卡片控制
+    void setThematicLegend(std::vector<ThematicClassEntry> entries,
+                           const QString& title = QString());
+    void clearThematicLegend();
+    void setLegendVisible(bool visible);
+    bool isLegendVisible() const { return showLegendCard_; }
+    const std::vector<ThematicClassEntry>& thematicLegend() const { return legendEntries_; }
+
     void fitToWindow();
-    // 以画布中心为锚点切换到 1:1 原始像元比例。
     void actualSize();
-    // 以画布中心为锚点放大（1.25×）或缩小（0.8×）。
     void zoomIn();
     void zoomOut();
-    // 判断当前可见视口内主图层（及激活状态下的卷帘对比图层）所有瓦片是否均已就绪。
     bool isCurrentViewComplete() const;
 
-    // 鼠标悬停像元变化回调（0 起始列/行；移出影像或拖拽时上报 (-1, -1)）。
     std::function<void(int, int)> onPixelHovered;
-    // Ctrl+左击采集控制点回调（首像元中心为 (0, 0)）。
     std::function<void(double, double)> onPixelClicked;
-    // 拖动卷帘分割条时的比例变化回调。
     std::function<void(double)> onSwipeRatioChanged;
 
 protected:
@@ -78,8 +90,8 @@ private:
         QSize output;                            // 目标瓦片像素尺寸
         std::array<int, 3> bands{};              // 1 起始波段组合
         DisplayMode display = DisplayMode::Gray; // 渲染显示模式
-        double scaleX = 1.0;                     // 水平投影比例（屏幕像素 / 源像元）
-        double scaleY = 1.0;                     // 垂直投影比例（屏幕像素 / 源像元）
+        double scaleX = 1.0;                     // 水平投影比例
+        double scaleY = 1.0;                     // 垂直投影比例
         std::uint64_t generation = 0;            // 图层会话代数
     };
 
@@ -126,6 +138,8 @@ private:
                                   int* missingCount, QString* firstError);
     void drawStatusBanner(QPainter& painter, int missingCount, const QString& firstError) const;
     void drawSwipeOverlay(QPainter& painter, int splitX, bool statusBannerVisible) const;
+    void drawVectorOverlay(QPainter& painter) const;
+    void drawThematicLegendCard(QPainter& painter) const;
     bool hitSwipeDivider(const QPointF& pos) const;
 
     std::optional<TileRequest> takeNextRequest();
@@ -148,6 +162,14 @@ private:
     bool draggingSwipe_ = false;
     bool hoveringSwipe_ = false;
     double swipeRatio_ = 0.5;
+
+    std::vector<CanvasVectorPolygon> vectorPolygons_;
+    QString vectorLayerName_;
+    bool fillVectorPolygons_ = true;
+
+    std::vector<ThematicClassEntry> legendEntries_;
+    QString legendTitle_;
+    bool showLegendCard_ = false;
 
     double scale_ = 1.0;
     double offsetX_ = 0.0;

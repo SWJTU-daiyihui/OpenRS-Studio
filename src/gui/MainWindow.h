@@ -3,6 +3,7 @@
 #include "RasterDocument.h"
 #include "RasterFusion.h"
 #include "RasterStatistics.h"
+#include "ThematicOverlayTypes.h"
 #include "ThemeManager.h"
 
 #include <QByteArray>
@@ -36,10 +37,12 @@ class RasterCanvas;
 class HistogramCanvas;
 class SpectralProfileWidget;
 struct ClassificationReport;
+struct OnnxSegmentationReport;
+struct VectorizeReport;
 
-// OpenRS Studio 桌面工作站主窗口：
-// 连接异步瓦片视口画布、图层树、元数据面板、实时像元光谱曲线、流式统计直方图、
-// 双图层卷帘对比及六大遥感定量分析与算法模块。
+// OpenRS Studio v2.0 桌面遥感定量工作站主窗口：
+// 集成异步瓦片视口、双图层卷帘对比、实时像元光谱曲线、ONNX Runtime 重叠滑窗 AI 解译、
+// GDAL/OGR 图斑矢量化与画布边界叠加、300-DPI 出版级专题制图及声明式 JSON 批处理流水线。
 class MainWindow final : public QMainWindow {
 public:
     MainWindow();
@@ -48,6 +51,13 @@ public:
     bool loadRaster(const QString& path, bool showDialog = true);
     bool setSwipeRaster(const QString& path, double ratio = 0.5, bool showDialog = true);
     void clearSwipeRaster();
+
+    bool loadVectorOverlay(const QString& vectorPath, bool showDialog = true);
+    void clearVectorOverlayFromUi();
+    void setThematicLegendVisible(bool visible);
+    bool exportCartographicMapToFile(const QString& outputPath,
+                                     const QString& customTitle = QString(),
+                                     bool showDialog = false);
 
     void setThemeMode(ThemeMode mode);
     void toggleThemeMode();
@@ -74,6 +84,15 @@ private:
     void refreshSwipeCombo();
     void toggleSwipeFromMenu(bool checked);
     void ensureRasterListedInTree(const QString& path, const RasterDocument& doc);
+
+    void refreshThematicLegend();
+    void runAiSemanticSegmentation();
+    void showAiSegmentationReport(const OnnxSegmentationReport& report);
+    void runRasterVectorize();
+    void promptLoadVectorOverlay();
+    void showVectorizeReport(const VectorizeReport& report, const QString& title);
+    void openCartographicComposer();
+    void openPipelineRunner();
 
     void showAboutDiagnosticsDialog();
 
@@ -201,9 +220,15 @@ private:
 
     QComboBox* swipeCombo_ = nullptr;
     QAction* swipeToggleAction_ = nullptr;
+    QAction* clearVectorAction_ = nullptr;
+    QAction* vectorFillAction_ = nullptr;
+    QAction* showLegendAction_ = nullptr;
     QAction* lightThemeAction_ = nullptr;
     QAction* darkThemeAction_ = nullptr;
     QAction* themeToggleAction_ = nullptr;
+
+    QString activeVectorOverlayPath_;
+    std::vector<ThematicClassEntry> vectorLegendEntries_;
 
     RasterStatistics statistics_;
     bool statisticsReady_ = false;

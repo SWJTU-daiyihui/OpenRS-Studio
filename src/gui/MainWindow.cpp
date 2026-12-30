@@ -1,13 +1,22 @@
 #include "MainWindow.h"
+#include "AiInferenceDialog.h"
+#include "CartographicComposer.h"
 #include "ClassificationDialogs.h"
 #include "FeatureDialogs.h"
 #include "FusionDialog.h"
 #include "GeometryDialog.h"
+#include "PipelineDialog.h"
+#include "PipelineEngine.h"
 #include "ProcessingDialogs.h"
+#include "RasterAiInference.h"
 #include "RasterCanvas.h"
 #include "RasterClassification.h"
+#include "RasterVectorize.h"
 #include "SpectralProfileWidget.h"
 #include "ThemeManager.h"
+#include "VectorizeDialog.h"
+
+#include <QMap>
 
 #include <QAbstractItemView>
 #include <QAction>
@@ -707,9 +716,13 @@ QList<QDockWidget*> MainWindow::createDocks() {
     logDock->setWidget(logPanel);
     addDockWidget(Qt::BottomDockWidgetArea, logDock);
 
-    log_->append(QStringLiteral("OpenRS Studio v1.0.0 | Qt %1 | GDAL %2 | %3 | C++17 x64")
+    const QString onnxStatus = onnxRuntimeAvailable()
+        ? QStringLiteral("ONNX Runtime %1").arg(onnxRuntimeVersionString())
+        : QStringLiteral("ONNX Runtime 未启用");
+    log_->append(QStringLiteral("OpenRS Studio v2.0.0 | Qt %1 | GDAL %2 | %3 | %4 | C++17 x64")
                      .arg(QString::fromLatin1(qVersion()),
                           QString::fromUtf8(GDALVersionInfo("RELEASE_NAME")),
+                          onnxStatus,
                           openMpStatusSummary()));
     statusBar()->showMessage(QStringLiteral("就绪：按 Ctrl+O 或点击工具栏「打开」载入遥感影像"));
     return {dataDock_, infoDock_, spectralDock_, statsDock_, fusionDock_, classificationDock_, logDock};
@@ -857,7 +870,14 @@ void MainWindow::createMenus(const QList<QDockWidget*>& panelDocks) {
                                                          [this] { runClassificationEvaluation(); });
     evaluateAction->setObjectName("actionClassificationEvaluate");
 
-    // 9. 变化检测
+    // 9. AI 智能解译
+    auto* aiMenu = menuBar()->addMenu(QStringLiteral("AI 智能解译"));
+    auto* aiSegAction = aiMenu->addAction(
+        QStringLiteral("ONNX 大幅面遥感语义分割（重叠滑窗汉宁羽化推理）…"),
+        this, [this] { runAiSemanticSegmentation(); });
+    aiSegAction->setObjectName("actionAiSegmentation");
+
+    // 10. 变化检测
     auto* changeMenu = menuBar()->addMenu(QStringLiteral("变化检测"));
     changeMenu->addAction(QStringLiteral("双时相变化检测（差值法）…"), this,
                           [this] { runChangeDetection(0); });
@@ -867,7 +887,49 @@ void MainWindow::createMenus(const QList<QDockWidget*>& panelDocks) {
                                                [this] { runChangeDetection(2); });
     changeAction->setObjectName("actionChangeDetection");
 
-    // 10. 帮助
+    // 11. 矢量与制图
+    auto* vectorMapMenu = menuBar()->addMenu(QStringLiteral("矢量与制图"));
+    auto* vectorizeAction = vectorMapMenu->addAction(
+        QStringLiteral("栅格图斑一键矢量化 (GeoJSON / Shapefile)…"),
+        this, [this] { runRasterVectorize(); });
+    vectorizeAction->setObjectName("actionVectorizeRaster");
+    vectorMapMenu->addAction(
+        QStringLiteral("加载外部矢量边界叠加 (.geojson / .shp)…"),
+        this, [this] { promptLoadVectorOverlay(); });
+    clearVectorAction_ = vectorMapMenu->addAction(
+        QStringLiteral("清除矢量边界叠加"),
+        this, [this] { clearVectorOverlayFromUi(); });
+    clearVectorAction_->setEnabled(false);
+
+    vectorFillAction_ = vectorMapMenu->addAction(QStringLiteral("填充矢量图斑半透明底色"));
+    vectorFillAction_->setCheckable(true);
+    vectorFillAction_->setChecked(true);
+    connect(vectorFillAction_, &QAction::toggled, this, [this](bool checked) {
+        if (canvas_) canvas_->setVectorFillEnabled(checked);
+    });
+
+    vectorMapMenu->addSeparator();
+    showLegendAction_ = vectorMapMenu->addAction(QStringLiteral("显示/隐藏分类专题图例卡片"));
+    showLegendAction_->setObjectName("actionToggleThematicLegend");
+    showLegendAction_->setCheckable(true);
+    showLegendAction_->setChecked(false);
+    connect(showLegendAction_, &QAction::toggled, this,
+            [this](bool checked) { setThematicLegendVisible(checked); });
+
+    vectorMapMenu->addSeparator();
+    auto* exportMapAction = vectorMapMenu->addAction(
+        QStringLiteral("导出出版级专题制图 (比例尺/指北针/坐标格网/图例)…"),
+        this, [this] { openCartographicComposer(); });
+    exportMapAction->setObjectName("actionCartographicComposer");
+
+    // 12. 批处理流水线
+    auto* pipelineMenu = menuBar()->addMenu(QStringLiteral("批处理流水线"));
+    auto* pipelineAction = pipelineMenu->addAction(
+        QStringLiteral("JSON 自动化流水线与文件夹批处理…"),
+        this, [this] { openPipelineRunner(); });
+    pipelineAction->setObjectName("actionJsonPipeline");
+
+    // 13. 帮助
     auto* helpMenu = menuBar()->addMenu(QStringLiteral("帮助"));
     helpMenu->addAction(QStringLiteral("关于 OpenRS Studio 与运行环境诊断…"), this,
                         [this] { showAboutDiagnosticsDialog(); });
@@ -1089,6 +1151,7 @@ bool MainWindow::setSwipeRaster(const QString& path, double ratio, bool showDial
         swipeToggleAction_->setChecked(true);
     }
     refreshSwipeCombo();
+    refreshThematicLegend();
     const QString leftName = QFileInfo(document_.path()).fileName();
     const QString rightName = QFileInfo(swipeDocument_.path()).fileName();
     log_->append(QStringLiteral("已开启双图层卷帘对比：主图层 %1 vs 对比图层 %2").arg(leftName, rightName));
@@ -1111,6 +1174,7 @@ void MainWindow::clearSwipeRaster() {
         const QSignalBlocker blocker(swipeCombo_);
         swipeCombo_->setCurrentIndex(0);
     }
+    refreshThematicLegend();
     if (wasOpen) {
         statusBar()->showMessage(QStringLiteral("已关闭双图层卷帘对比"));
     }
@@ -1406,9 +1470,11 @@ void MainWindow::closeCurrentRaster() {
     metadataGeneration_.fetch_add(1, std::memory_order_relaxed);
     pendingMetadataPath_.clear();
     pendingMetadataGeneration_ = 0;
+    clearVectorOverlayFromUi();
     clearSwipeRaster();
     document_.close();
     canvas_->setDocument(nullptr);
+    canvas_->clearThematicLegend();
     if (spectralProfile_) {
         spectralProfile_->clearAll();
     }
@@ -1442,8 +1508,13 @@ void MainWindow::queueMetadataLoad(std::uint64_t generation) {
 }
 
 void MainWindow::reportRasterLoaded(const QString& path) {
+    // 切换主图层时清除绑定旧影像像素坐标系的矢量边界叠加
+    if (!activeVectorOverlayPath_.isEmpty()) {
+        clearVectorOverlayFromUi();
+    }
     refreshBandControls();
     canvas_->setDocument(&document_);
+    refreshThematicLegend();
     sampleInitialSpectralProfile();
     statusBar()->showMessage(QStringLiteral("%1 × %2 | %3 波段 | 滚轮缩放，拖动平移，悬停查询原始像元与光谱")
         .arg(document_.width()).arg(document_.height()).arg(document_.bandCount()));
@@ -1700,12 +1771,12 @@ void MainWindow::showSpectralPanel() {
 void MainWindow::showAboutDiagnosticsDialog() {
     QDialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("关于 OpenRS Studio 与运行环境诊断"));
-    dialog.resize(680, 480);
+    dialog.resize(720, 540);
     auto* layout = new QVBoxLayout(&dialog);
     layout->setContentsMargins(20, 18, 20, 18);
     layout->setSpacing(12);
 
-    auto* heading = new QLabel(QStringLiteral("OpenRS Studio v1.0.0 — 遥感影像处理与定量分析工作站"));
+    auto* heading = new QLabel(QStringLiteral("OpenRS Studio v2.0.0 — 遥感影像处理与定量分析工作站"));
     heading->setProperty("role", QStringLiteral("sectionTitle"));
     QFont hFont = heading->font();
     hFont.setPointSizeF(hFont.pointSizeF() + 2.0);
@@ -1714,35 +1785,43 @@ void MainWindow::showAboutDiagnosticsDialog() {
     layout->addWidget(heading);
 
     auto* subTitle = new QLabel(QStringLiteral(
-        "面向高分辨率卫星与航测遥感数据的跨模块 C++17 / Qt 6 / GDAL / OpenMP 桌面定量处理与分析平台。"));
+        "面向高分辨率卫星与航测遥感数据的跨模块 C++17 / Qt 6 / GDAL / OpenMP / ONNX Runtime 桌面定量处理与智能解译平台。"));
     subTitle->setProperty("role", QStringLiteral("hint"));
     subTitle->setWordWrap(true);
     layout->addWidget(subTitle);
 
     const int driverCount = GetGDALDriverManager() ? GetGDALDriverManager()->GetDriverCount() : 0;
+    const QString onnxDiag = onnxRuntimeAvailable()
+        ? QStringLiteral("ONNX Runtime %1 已启用（二维汉宁余弦窗重叠滑窗无缝推理）").arg(onnxRuntimeVersionString())
+        : QStringLiteral("未启用");
+
     const QString diagReport = QStringLiteral(
         "=== 运行环境诊断 ===\n"
-        "• 软件版本：OpenRS Studio v1.0.0 (64-bit Desktop Workstation)\n"
+        "• 软件版本：OpenRS Studio v2.0.0 (64-bit Desktop Workstation)\n"
         "• Qt 框架：运行时 Qt %1（编译期 Qt %2，图形平台插件 %3）\n"
         "• GDAL / OGR：GDAL %4（已注册栅格/矢量驱动 %5 个）\n"
-        "• 多核并行计算：%6（检测最大并发线程数 %7）\n"
-        "• 空间参考引擎：%8\n"
-        "• 当前工作主题：%9\n\n"
+        "• AI 推理引擎：%6\n"
+        "• 多核并行计算：%7（检测最大并发线程数 %8）\n"
+        "• 空间参考引擎：%9\n"
+        "• 当前工作主题：%10\n\n"
         "=== 分层架构摘要 ===\n"
         "1. openrs_core（核心数据与计算层）：\n"
         "   RAII 只读 GDAL 数据集封装、抽样分位数预览拉伸、分块流式全图统计/协方差矩阵、多波段运算与归一化光谱指数（NormalizedDiff）。\n"
-        "2. openrs_alg（OpenMP 多核遥感算法层）：\n"
-        "   辐射定标与 C 地形校正、空频域增强（2D-FFT）、同名点最小二乘/RANSAC 自动配准与无人机共线方程粗校正、"
-        "六方法全色锐化融合与定量评价（RMSE/SAM/ERGAS/UIQI）、Otsu/分水岭分割、Harris/Hough/GLCM 纹理特征、"
-        "K-Means/ISODATA/GMM-EM/最大似然监督分类（JM 可分离度与混淆矩阵）及 CVA 变化检测。\n"
-        "3. OpenRS-Studio（异步工作站界面层）：\n"
-        "   256×256 固定源像元格网 + 64 MB / 256 块双预算 LRU 异步瓦片渲染画布、双图层卷帘对比（Swipe Split-View）、"
-        "实时像元光谱曲线分析仪及浅色/深色双主题引擎。")
+        "2. openrs_alg（OpenMP 多核算法、ONNX AI 解译与批处理引擎层）：\n"
+        "   • 传统定量遥感：辐射定标与 C 地形校正、空频域增强（2D-FFT）、RANSAC 自动配准与无人机共线方程粗校正、"
+        "六方法全色锐化与定量评价（RMSE/SAM/ERGAS/UIQI）、Otsu/分水岭分割、Harris/Hough/GLCM 纹理、"
+        "K-Means/ISODATA/GMM-EM/最大似然分类（JM 可分离度与混淆矩阵）及 CVA 变化检测。\n"
+        "   • 智能解译与栅矢闭环：C++ ONNX Runtime 镜像延拓 + 二维汉宁窗重叠滑窗语义分割、GDALSieveFilter + GDALPolygonize 矢量化面积统计、"
+        "声明式 JSON 多算子 DAG 自动化批处理流水线。\n"
+        "3. OpenRS-Studio（异步工作站与出版级制图界面层）：\n"
+        "   256×256 固定源像元格网 + 64 MB / 256 块双预算 LRU 异步瓦片渲染、双图层卷帘对比（Swipe Split-View）、"
+        "实时像元光谱曲线分析仪、OGR 矢量图斑实时边界叠加、300-DPI 出版级专题地图制图器及深浅双主题引擎。")
         .arg(QString::fromLatin1(qVersion()),
              QString::fromLatin1(QT_VERSION_STR),
              QGuiApplication::platformName(),
              QString::fromUtf8(GDALVersionInfo("RELEASE_NAME")),
              QString::number(driverCount),
+             onnxDiag,
              openMpStatusSummary(),
              QString::number(detectOpenMpThreads()),
              projStatusSummary(),
@@ -1763,6 +1842,398 @@ void MainWindow::showAboutDiagnosticsDialog() {
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttons);
     dialog.exec();
+}
+
+void MainWindow::refreshThematicLegend() {
+    if (!canvas_) return;
+
+    if (!vectorLegendEntries_.empty() && canvas_->hasVectorOverlay()) {
+        canvas_->setThematicLegend(vectorLegendEntries_,
+                                   QStringLiteral("矢量图斑专题图例"));
+        return;
+    }
+
+    std::vector<ThematicClassEntry> entries;
+    if (swipeDocument_.isOpen() &&
+        inspectThematicRasterLegend(swipeDocument_.path(), &entries) &&
+        !entries.empty()) {
+        canvas_->setThematicLegend(
+            std::move(entries),
+            QStringLiteral("专题分类图例 · %1").arg(QFileInfo(swipeDocument_.path()).completeBaseName()));
+        return;
+    }
+
+    entries.clear();
+    if (document_.isOpen() &&
+        inspectThematicRasterLegend(document_.path(), &entries) &&
+        !entries.empty()) {
+        canvas_->setThematicLegend(
+            std::move(entries),
+            QStringLiteral("专题分类图例 · %1").arg(QFileInfo(document_.path()).completeBaseName()));
+        return;
+    }
+
+    canvas_->clearThematicLegend();
+}
+
+void MainWindow::setThematicLegendVisible(bool visible) {
+    refreshThematicLegend();
+    if (canvas_) {
+        canvas_->setLegendVisible(visible);
+    }
+    if (showLegendAction_) {
+        const QSignalBlocker blocker(showLegendAction_);
+        showLegendAction_->setChecked(visible);
+    }
+}
+
+bool MainWindow::loadVectorOverlay(const QString& vectorPath, bool showDialog) {
+    if (!document_.isOpen()) {
+        if (showDialog) {
+            QMessageBox::information(this, QStringLiteral("矢量边界叠加"),
+                                     QStringLiteral("请先打开参考遥感底图影像，再叠加外部矢量图斑。"));
+        }
+        return false;
+    }
+    std::vector<VectorOverlayFeature> features;
+    QString error;
+    if (!readVectorOverlay(vectorPath, document_.path(), &features, &error)) {
+        log_->append(QStringLiteral("矢量叠加读取失败：%1 — %2").arg(vectorPath, error));
+        if (showDialog) {
+            QMessageBox::warning(this, QStringLiteral("无法加载矢量图层"), error);
+        }
+        return false;
+    }
+
+    struct AggStat {
+        QString name;
+        QColor color;
+        double areaM2 = 0.0;
+        int count = 0;
+    };
+    QMap<int, AggStat> classAgg;
+    double totalAreaM2 = 0.0;
+
+    std::vector<CanvasVectorPolygon> canvasPolys;
+    canvasPolys.reserve(features.size());
+    for (const VectorOverlayFeature& feat : features) {
+        if (feat.exteriorRing.size() < 3) continue;
+        CanvasVectorPolygon poly;
+        poly.classId = feat.classId;
+        poly.className = feat.className.isEmpty()
+            ? thematicDefaultClassName(feat.classId)
+            : feat.className;
+        poly.areaM2 = feat.areaM2;
+        poly.color = QColor(feat.colorR, feat.colorG, feat.colorB);
+        poly.exteriorRing = QPolygonF(feat.exteriorRing);
+        poly.interiorRings.reserve(feat.holeRings.size());
+        for (const auto& hole : feat.holeRings) {
+            if (hole.size() >= 3) {
+                poly.interiorRings.emplace_back(hole);
+            }
+        }
+
+        auto& st = classAgg[poly.classId];
+        if (st.name.isEmpty()) st.name = poly.className;
+        if (!st.color.isValid()) st.color = poly.color;
+        st.areaM2 += std::max(0.0, feat.areaM2);
+        st.count += 1;
+        totalAreaM2 += std::max(0.0, feat.areaM2);
+
+        canvasPolys.push_back(std::move(poly));
+    }
+
+    vectorLegendEntries_.clear();
+    for (auto it = classAgg.cbegin(); it != classAgg.cend(); ++it) {
+        ThematicClassEntry entry;
+        entry.classId = it.key();
+        entry.className = it.value().name;
+        entry.color = it.value().color;
+        entry.featureCount = it.value().count;
+        if (totalAreaM2 > 0.0) {
+            entry.areaM2 = it.value().areaM2;
+            entry.percentage = 100.0 * it.value().areaM2 / totalAreaM2;
+        }
+        vectorLegendEntries_.push_back(std::move(entry));
+    }
+
+    activeVectorOverlayPath_ = QFileInfo(vectorPath).absoluteFilePath();
+    canvas_->setVectorOverlay(std::move(canvasPolys), QFileInfo(vectorPath).fileName());
+    if (clearVectorAction_) clearVectorAction_->setEnabled(true);
+    setThematicLegendVisible(true);
+
+    log_->append(QStringLiteral("已叠加矢量图层：%1（共 %2 个多边形图斑，%3 个地物类别）")
+                     .arg(vectorPath)
+                     .arg(canvas_->vectorOverlay().size())
+                     .arg(vectorLegendEntries_.size()));
+    statusBar()->showMessage(QStringLiteral("已叠加矢量边界：%1（%2 个图斑）")
+                                 .arg(QFileInfo(vectorPath).fileName())
+                                 .arg(canvas_->vectorOverlay().size()));
+    return true;
+}
+
+void MainWindow::clearVectorOverlayFromUi() {
+    activeVectorOverlayPath_.clear();
+    vectorLegendEntries_.clear();
+    if (canvas_) {
+        canvas_->clearVectorOverlay();
+    }
+    if (clearVectorAction_) {
+        clearVectorAction_->setEnabled(false);
+    }
+    refreshThematicLegend();
+    statusBar()->showMessage(QStringLiteral("已清除矢量多边形叠加层"));
+}
+
+void MainWindow::promptLoadVectorOverlay() {
+    if (!document_.isOpen()) {
+        QMessageBox::information(this, QStringLiteral("矢量边界叠加"),
+                                 QStringLiteral("请先打开参考遥感底图影像，再选择外部矢量文件。"));
+        return;
+    }
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("选择叠加矢量要素文件"),
+        QFileInfo(document_.path()).absolutePath(),
+        QStringLiteral("GIS 矢量文件 (*.geojson *.json *.shp);;所有文件 (*)"));
+    if (!path.isEmpty()) {
+        loadVectorOverlay(path, true);
+    }
+}
+
+void MainWindow::runRasterVectorize() {
+    const QString defaultPath = document_.isOpen() ? document_.path() : QString();
+    const VectorizeDialogResult res = showVectorizeDialog(
+        defaultPath, std::max(1, document_.bandCount()), this);
+    if (!res.succeeded) return;
+
+    log_->append(res.report.summaryText().toHtmlEscaped().replace("\n", "<br>"));
+    showVectorizeReport(res.report, QStringLiteral("栅格图斑矢量化统计"));
+    if (classificationDock_) classificationDock_->raise();
+
+    if (res.overlayOnCanvas && document_.isOpen()) {
+        loadVectorOverlay(res.outputVectorPath, true);
+    } else {
+        statusBar()->showMessage(QStringLiteral("矢量化完成：%1（共 %2 个图斑）")
+                                     .arg(res.outputVectorPath)
+                                     .arg(res.report.totalPolygons));
+    }
+}
+
+void MainWindow::showVectorizeReport(const VectorizeReport& report, const QString& title) {
+    if (!classificationTabs_) return;
+    if (classificationTitle_) {
+        classificationTitle_->setText(
+            QStringLiteral("%1 · %2 · 总图斑 %3 · 总面积 %4")
+                .arg(title, report.driverName)
+                .arg(report.totalPolygons)
+                .arg(formatAreaMetric(report.totalAreaM2)));
+    }
+    classificationTabs_->clear();
+
+    auto* summaryEdit = new QTextEdit;
+    summaryEdit->setReadOnly(true);
+    summaryEdit->setFont(QFont(QStringLiteral("Consolas"), 9));
+    summaryEdit->setPlainText(report.summaryText());
+    classificationTabs_->addTab(summaryEdit, QStringLiteral("摘要"));
+
+    auto* table = new QTableWidget(static_cast<int>(report.classes.size()), 6);
+    table->setHorizontalHeaderLabels({
+        QStringLiteral("类别 ID"),
+        QStringLiteral("地物名称"),
+        QStringLiteral("图斑数"),
+        QStringLiteral("面积 (m²)"),
+        QStringLiteral("面积 (hm²)"),
+        QStringLiteral("面积占比 (%)")
+    });
+    for (int r = 0; r < static_cast<int>(report.classes.size()); ++r) {
+        const auto& c = report.classes[static_cast<std::size_t>(r)];
+        table->setItem(r, 0, new QTableWidgetItem(QString::number(c.classId)));
+        table->setItem(r, 1, new QTableWidgetItem(c.className));
+        table->setItem(r, 2, new QTableWidgetItem(QString::number(c.polygonCount)));
+        table->setItem(r, 3, new QTableWidgetItem(QString::number(c.areaM2, 'f', 1)));
+        table->setItem(r, 4, new QTableWidgetItem(QString::number(c.areaHa, 'f', 3)));
+        table->setItem(r, 5, new QTableWidgetItem(QString::number(c.areaPercentage, 'f', 2)));
+    }
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setAlternatingRowColors(true);
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    classificationTabs_->addTab(table, QStringLiteral("矢量面积统计"));
+}
+
+void MainWindow::runAiSemanticSegmentation() {
+    if (!document_.isOpen()) {
+        QMessageBox::information(this, QStringLiteral("AI 智能解译"),
+                                 QStringLiteral("请先打开待解译的遥感影像。"));
+        return;
+    }
+    const QString sourcePath = document_.path();
+    const AiInferenceDialogResult res = showAiInferenceDialog(
+        sourcePath, document_.bandCount(), this);
+    if (!res.succeeded) return;
+
+    log_->append(res.segReport.summaryText().toHtmlEscaped().replace("\n", "<br>"));
+    showAiSegmentationReport(res.segReport);
+    if (classificationDock_) classificationDock_->raise();
+
+    if (!res.confidenceRasterPath.isEmpty() && QFileInfo::exists(res.confidenceRasterPath)) {
+        RasterDocument confDoc;
+        if (confDoc.open(res.confidenceRasterPath)) {
+            ensureRasterListedInTree(res.confidenceRasterPath, confDoc);
+        }
+    }
+
+    // 保留原多光谱底图为主图层，开启双图层卷帘对比展示 AI 语义分割栅格，并可选叠加矢量化图斑边界
+    setSwipeRaster(res.outputClassRasterPath, 0.5, false);
+    setThematicLegendVisible(true);
+    if (res.autoVectorized && QFileInfo::exists(res.outputVectorPath)) {
+        log_->append(res.vectorReport.summaryText().toHtmlEscaped().replace("\n", "<br>"));
+        loadVectorOverlay(res.outputVectorPath, false);
+    }
+}
+
+void MainWindow::showAiSegmentationReport(const OnnxSegmentationReport& report) {
+    if (!classificationTabs_) return;
+    if (classificationTitle_) {
+        classificationTitle_->setText(
+            QStringLiteral("ONNX 语义分割 · %1 类 · 瓦片 %2 块 · 平均置信度 %3% · 吞吐率 %4 MPixels/s")
+                .arg(report.numClasses)
+                .arg(report.tilesProcessed)
+                .arg(report.meanConfidence * 100.0, 0, 'f', 1)
+                .arg(report.throughputMPixelsPerSec, 0, 'f', 2));
+    }
+    classificationTabs_->clear();
+
+    auto* details = new QTextEdit;
+    details->setReadOnly(true);
+    details->setFont(QFont(QStringLiteral("Consolas"), 9));
+    details->setPlainText(report.summaryText());
+    classificationTabs_->addTab(details, QStringLiteral("推理解译摘要"));
+
+    auto* table = new QTableWidget(static_cast<int>(report.classes.size()), 5);
+    table->setHorizontalHeaderLabels({
+        QStringLiteral("类别 ID"),
+        QStringLiteral("语义类别"),
+        QStringLiteral("像元数"),
+        QStringLiteral("覆盖占比 (%)"),
+        QStringLiteral("平均置信度 (%)")
+    });
+    for (int r = 0; r < static_cast<int>(report.classes.size()); ++r) {
+        const auto& c = report.classes[static_cast<std::size_t>(r)];
+        table->setItem(r, 0, new QTableWidgetItem(QString::number(c.classId)));
+        table->setItem(r, 1, new QTableWidgetItem(c.className));
+        table->setItem(r, 2, new QTableWidgetItem(QString::number(c.pixelCount)));
+        table->setItem(r, 3, new QTableWidgetItem(QString::number(c.ratio * 100.0, 'f', 2)));
+        table->setItem(r, 4, new QTableWidgetItem(QString::number(c.meanConfidence * 100.0, 'f', 1)));
+    }
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setAlternatingRowColors(true);
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    classificationTabs_->addTab(table, QStringLiteral("各类覆盖与置信度"));
+}
+
+bool MainWindow::exportCartographicMapToFile(const QString& outputPath,
+                                             const QString& customTitle,
+                                             bool showDialog) {
+    if (!document_.isOpen()) {
+        if (showDialog) {
+            QMessageBox::information(this, QStringLiteral("专题制图"),
+                                     QStringLiteral("请先打开遥感底图影像。"));
+        }
+        return false;
+    }
+    refreshThematicLegend();
+    CartographicMapOptions opts;
+    opts.title = customTitle;
+    opts.displayMode = canvas_ ? canvas_->displayMode() : DisplayMode::Rgb;
+    opts.displayBands = canvas_ ? canvas_->displayBands() : std::array<int, 3>{3, 2, 1};
+    if (canvas_ && canvas_->hasVectorOverlay()) {
+        opts.showVectorOverlay = true;
+        opts.fillVectorPolygons = canvas_->isVectorFillEnabled();
+        opts.vectorPolygons = canvas_->vectorOverlay();
+    }
+    if (canvas_ && !canvas_->thematicLegend().empty()) {
+        opts.legendEntries = canvas_->thematicLegend();
+    }
+    QString error;
+    if (!exportPublicationMap(document_, outputPath, opts, &error)) {
+        log_->append(QStringLiteral("出版级专题图导出失败：") + error);
+        if (showDialog) {
+            QMessageBox::warning(this, QStringLiteral("导出失败"), error);
+        }
+        return false;
+    }
+    log_->append(QStringLiteral("已导出 300-DPI 出版级专题图：") + outputPath);
+    statusBar()->showMessage(QStringLiteral("已导出出版级专题图：") + outputPath);
+    return true;
+}
+
+void MainWindow::openCartographicComposer() {
+    if (!document_.isOpen()) {
+        QMessageBox::information(this, QStringLiteral("出版级专题制图"),
+                                 QStringLiteral("请先打开底图遥感影像，再打开制图版面设计器。"));
+        return;
+    }
+    refreshThematicLegend();
+    CartographicMapOptions opts;
+    opts.displayMode = canvas_ ? canvas_->displayMode() : DisplayMode::Rgb;
+    opts.displayBands = canvas_ ? canvas_->displayBands() : std::array<int, 3>{3, 2, 1};
+    if (canvas_ && canvas_->hasVectorOverlay()) {
+        opts.showVectorOverlay = true;
+        opts.fillVectorPolygons = canvas_->isVectorFillEnabled();
+        opts.vectorPolygons = canvas_->vectorOverlay();
+    }
+    if (canvas_ && !canvas_->thematicLegend().empty()) {
+        opts.legendEntries = canvas_->thematicLegend();
+    }
+    const QString exported = showCartographicComposerDialog(document_, opts, this);
+    if (!exported.isEmpty()) {
+        log_->append(QStringLiteral("已导出 300-DPI 出版级专题图：") + exported);
+        statusBar()->showMessage(QStringLiteral("已导出专题图：") + exported);
+    }
+}
+
+void MainWindow::openPipelineRunner() {
+    const QString currentPath = document_.isOpen() ? document_.path() : QString();
+    const PipelineDialogResult res = showPipelineDialog(currentPath, this);
+    if (!res.executed) return;
+
+    const QString summary = res.batchMode
+        ? res.batchReport.summaryText()
+        : res.singleReport.summaryText();
+    log_->append(summary.toHtmlEscaped().replace("\n", "<br>"));
+
+    if (res.loadFinalOutput && !res.finalOutputPath.isEmpty() && QFileInfo::exists(res.finalOutputPath)) {
+        const QString lower = res.finalOutputPath.toLower();
+        if (lower.endsWith(QStringLiteral(".geojson")) ||
+            lower.endsWith(QStringLiteral(".json")) ||
+            lower.endsWith(QStringLiteral(".shp"))) {
+            // 若最终产物为矢量多边形且前序步骤产出了分类栅格，将分类栅格加入列表并在当前底图叠加矢量边界
+            if (!res.batchMode) {
+                for (const auto& step : res.singleReport.steps) {
+                    if (step.outputPath.endsWith(QStringLiteral(".tif"), Qt::CaseInsensitive) &&
+                        QFileInfo::exists(step.outputPath)) {
+                        RasterDocument stepDoc;
+                        if (stepDoc.open(step.outputPath)) {
+                            ensureRasterListedInTree(step.outputPath, stepDoc);
+                        }
+                    }
+                }
+                if (!document_.isOpen() && QFileInfo::exists(res.singleReport.primaryInputPath)) {
+                    if (loadRaster(res.singleReport.primaryInputPath, false)) {
+                        setRgbMode(document_.bandCount() >= 3);
+                    }
+                }
+            }
+            if (document_.isOpen()) {
+                loadVectorOverlay(res.finalOutputPath, false);
+                refreshSwipeCombo();
+            }
+        } else {
+            loadProcessingResult(res.finalOutputPath, summary, currentPath);
+        }
+    }
 }
 
 void MainWindow::loadProcessingResult(const QString& path, const QString& summary, const QString& source) {

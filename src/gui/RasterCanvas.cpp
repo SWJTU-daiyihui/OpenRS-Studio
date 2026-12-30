@@ -7,6 +7,7 @@
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPolygonF>
 #include <QResizeEvent>
 #include <QWheelEvent>
@@ -125,7 +126,6 @@ void RasterCanvas::setSwipeDocument(RasterDocument* swipeDocument) {
     swipeDocument_ = swipeDocument;
     ++swipeGeneration_;
     ++viewSerial_;
-    // 清理旧副图层的缓存与失败记录，保留主图层已就绪瓦片避免画面闪烁。
     for (auto it = cache_.begin(); it != cache_.end();) {
         if (it->key.layerIndex == 1) {
             cacheBytes_ -= it->bytes;
@@ -182,6 +182,45 @@ void RasterCanvas::setDisplay(DisplayMode display, const std::array<int, 3>& ban
         pendingTiles_.clear();
         deliveringTiles_.clear();
     }
+    update();
+}
+
+void RasterCanvas::setVectorOverlay(std::vector<CanvasVectorPolygon> polygons,
+                                    const QString& layerName) {
+    vectorPolygons_ = std::move(polygons);
+    vectorLayerName_ = layerName;
+    update();
+}
+
+void RasterCanvas::clearVectorOverlay() {
+    if (vectorPolygons_.empty() && vectorLayerName_.isEmpty()) return;
+    vectorPolygons_.clear();
+    vectorLayerName_.clear();
+    update();
+}
+
+void RasterCanvas::setVectorFillEnabled(bool enabled) {
+    if (fillVectorPolygons_ == enabled) return;
+    fillVectorPolygons_ = enabled;
+    update();
+}
+
+void RasterCanvas::setThematicLegend(std::vector<ThematicClassEntry> entries,
+                                     const QString& title) {
+    legendEntries_ = std::move(entries);
+    legendTitle_ = title;
+    update();
+}
+
+void RasterCanvas::clearThematicLegend() {
+    legendEntries_.clear();
+    legendTitle_.clear();
+    update();
+}
+
+void RasterCanvas::setLegendVisible(bool visible) {
+    if (showLegendCard_ == visible) return;
+    showLegendCard_ = visible;
     update();
 }
 
@@ -308,7 +347,6 @@ std::pair<DisplayMode, std::array<int, 3>> RasterCanvas::effectiveLayerDisplay(i
             }
             return {DisplayMode::Rgb, inferNaturalRgbBands(swipeDocument_)};
         }
-        // 单波段指数图（如 NDVI）或分类图与 RGB 主图层卷帘对比时自动采用伪彩色渲染，直观呈现空间差异。
         return {DisplayMode::PseudoColor, {1, 1, 1}};
     }
     const int b = std::clamp(bands_[0], 1, count);
@@ -481,6 +519,12 @@ std::optional<RasterCanvas::TileRequest> RasterCanvas::takeNextRequest() {
 void RasterCanvas::renderTile(RasterDocument* workerDocument, QString* openedPath,
                               std::uint64_t* openedGeneration, const TileRequest& request,
                               QImage* image, QString* error) {
+    // 若单波段专题栅格（如 ONNX 语义分割输出）内嵌 GDALColorTable，在伪彩色模式下优先按调色板最近邻渲染。
+    if (request.key.display == DisplayMode::PseudoColor &&
+        renderPalettedThematicWindow(request.key.path, request.key.source, request.key.output, image)) {
+        error->clear();
+        return;
+    }
     if (!workerDocument->isOpen() ||
         *openedGeneration != request.key.generation ||
         *openedPath != request.key.path) {
@@ -524,7 +568,6 @@ bool RasterCanvas::deliverTile(TileRequest request, QImage image, QString error)
 }
 
 void RasterCanvas::renderLoop() {
-    // 后台线程分别维护主图层与卷帘对比图层的独立只读 GDAL 句柄，避免交替打开文件且不与主线程共享。
     RasterDocument primaryWorker;
     QString primaryPath;
     std::uint64_t primaryGen = 0;
@@ -795,12 +838,10 @@ void RasterCanvas::drawSwipeOverlay(QPainter& painter, int splitX, bool statusBa
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    // 1. 垂直卷帘分割线（外层暗影 + 2px 主题高对比分割线）
     painter.fillRect(QRectF(double(splitX) - 2.0, 0.0, 4.0, double(height())), QColor(0, 0, 0, 110));
     painter.setPen(QPen(tc.accent, 2.0));
     painter.drawLine(QPointF(double(splitX), 0.0), QPointF(double(splitX), double(height())));
 
-    // 2. 中央矢量双向箭头可拖拽手柄胶囊
     const QRectF pill(double(splitX) - 24.0, double(height()) * 0.5 - 14.0, 48.0, 28.0);
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor(0, 0, 0, 95));
@@ -834,7 +875,6 @@ void RasterCanvas::drawSwipeOverlay(QPainter& painter, int splitX, bool statusBa
     painter.drawPolygon(leftArrow);
     painter.drawPolygon(rightArrow);
 
-    // 3. 左上角与右上角图层名称徽标
     QFont badgeFont = painter.font();
     badgeFont.setWeight(QFont::DemiBold);
     badgeFont.setPointSizeF(std::max(8.5, badgeFont.pointSizeF() - 0.5));
@@ -873,6 +913,195 @@ void RasterCanvas::drawSwipeOverlay(QPainter& painter, int splitX, bool statusBa
     const QString rightName = QStringLiteral("对比图层：%1").arg(QFileInfo(swipeDocument_->path()).fileName());
     drawLayerBadge(leftName, 14.0, statusBannerVisible ? 52.0 : 14.0, tc.accent, false);
     drawLayerBadge(rightName, double(width()) - 14.0, 14.0, tc.referenceCurve, true);
+
+    painter.restore();
+}
+
+void RasterCanvas::drawVectorOverlay(QPainter& painter) const {
+    if (vectorPolygons_.empty() || !document_ || !document_->isOpen() || scale_ <= 0.0) {
+        return;
+    }
+
+    const QRectF viewRect(rect());
+    const auto toScreen = [this](const QPolygonF& ring) {
+        QPolygonF mapped;
+        mapped.reserve(ring.size());
+        for (const QPointF& pt : ring) {
+            mapped << QPointF(offsetX_ + pt.x() * scale_,
+                              offsetY_ + pt.y() * scale_);
+        }
+        return mapped;
+    };
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    for (const CanvasVectorPolygon& poly : vectorPolygons_) {
+        if (poly.exteriorRing.size() < 3) continue;
+        const QPolygonF screenExt = toScreen(poly.exteriorRing);
+        if (!screenExt.boundingRect().intersects(viewRect)) {
+            continue;
+        }
+        QPainterPath path;
+        path.setFillRule(Qt::OddEvenFill);
+        path.addPolygon(screenExt);
+        path.closeSubpath();
+        for (const QPolygonF& hole : poly.interiorRings) {
+            if (hole.size() >= 3) {
+                path.addPolygon(toScreen(hole));
+                path.closeSubpath();
+            }
+        }
+
+        const QColor stroke = poly.color.isValid()
+            ? poly.color
+            : defaultThematicClassColor(poly.classId);
+
+        if (fillVectorPolygons_) {
+            QColor fill = stroke;
+            fill.setAlpha(46);
+            painter.fillPath(path, fill);
+        }
+
+        painter.setPen(QPen(QColor(0, 0, 0, 130), 2.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(path);
+
+        painter.setPen(QPen(stroke, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPath(path);
+    }
+
+    // 若未开启双图层卷帘对比，则在左上角给出矢量图层叠加状态徽标
+    if (!isSwipeActive() && !vectorLayerName_.isEmpty()) {
+        const ThemeColors tc = ThemeManager::colorsForPalette(palette());
+        QFont badgeFont = painter.font();
+        badgeFont.setWeight(QFont::DemiBold);
+        badgeFont.setPointSizeF(std::max(8.5, badgeFont.pointSizeF() - 0.5));
+        painter.setFont(badgeFont);
+        const QString text = QStringLiteral("矢量叠加：%1（%2 图斑）")
+                                 .arg(vectorLayerName_)
+                                 .arg(vectorPolygons_.size());
+        const int maxW = std::max(140, width() - 40);
+        const QString elided = painter.fontMetrics().elidedText(text, Qt::ElideMiddle, maxW - 28);
+        const double bw = std::min(double(maxW), double(painter.fontMetrics().horizontalAdvance(elided) + 28));
+        const QRectF box(14.0, 14.0, bw, 30.0);
+
+        QColor bg = tc.baseBg;
+        bg.setAlpha(236);
+        painter.setPen(QPen(tc.border, 1.0));
+        painter.setBrush(bg);
+        painter.drawRoundedRect(box, 6.0, 6.0);
+
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(tc.accent);
+        painter.drawRoundedRect(QRectF(box.left() + 3.0, box.top() + 5.0, 3.0, box.height() - 10.0), 1.5, 1.5);
+
+        painter.setPen(tc.primaryText);
+        painter.drawText(box.adjusted(12.0, 0.0, -10.0, 0.0), Qt::AlignVCenter | Qt::AlignLeft, elided);
+    }
+
+    painter.restore();
+}
+
+void RasterCanvas::drawThematicLegendCard(QPainter& painter) const {
+    if (!showLegendCard_ || legendEntries_.empty()) {
+        return;
+    }
+    const ThemeColors tc = ThemeManager::colorsForPalette(palette());
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    QFont titleFont = painter.font();
+    titleFont.setWeight(QFont::Bold);
+    titleFont.setPointSizeF(std::max(9.0, titleFont.pointSizeF() - 0.3));
+
+    QFont rowFont = painter.font();
+    rowFont.setWeight(QFont::DemiBold);
+    rowFont.setPointSizeF(std::max(8.5, rowFont.pointSizeF() - 0.8));
+
+    QFont metricFont = painter.font();
+    metricFont.setWeight(QFont::Normal);
+    metricFont.setPointSizeF(std::max(8.0, metricFont.pointSizeF() - 1.0));
+
+    const QString header = legendTitle_.trimmed().isEmpty()
+        ? QStringLiteral("专题分类图例")
+        : legendTitle_.trimmed();
+
+    const std::size_t shownCount = std::min<std::size_t>(legendEntries_.size(), 8);
+    QFontMetrics fmTitle(titleFont);
+    QFontMetrics fmRow(rowFont);
+    QFontMetrics fmMetric(metricFont);
+
+    int maxNameW = fmTitle.horizontalAdvance(header);
+    int maxMetricW = 0;
+    QStringList metricTexts;
+    metricTexts.reserve(static_cast<int>(shownCount));
+
+    for (std::size_t i = 0; i < shownCount; ++i) {
+        const ThematicClassEntry& item = legendEntries_[i];
+        maxNameW = std::max(maxNameW, fmRow.horizontalAdvance(item.className));
+        QStringList mparts;
+        if (item.areaM2 >= 0.0) mparts << formatAreaMetric(item.areaM2);
+        if (item.percentage >= 0.0) mparts << QStringLiteral("%1%").arg(item.percentage, 0, 'f', 1);
+        const QString mtext = mparts.join(QStringLiteral(" · "));
+        maxMetricW = std::max(maxMetricW, fmMetric.horizontalAdvance(mtext));
+        metricTexts << mtext;
+    }
+
+    const double rowH = 22.0;
+    const double cardW = std::clamp(double(maxNameW + maxMetricW + 64), 190.0,
+                                    std::max(200.0, width() * 0.46));
+    const double cardH = 38.0 + shownCount * rowH + 10.0;
+    const QRectF card(std::max(12.0, width() - cardW - 16.0),
+                      std::max(12.0, height() - cardH - 16.0),
+                      cardW, cardH);
+
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0, 0, 0, 85));
+    painter.drawRoundedRect(card.translated(0.0, 2.0), 8.0, 8.0);
+
+    QColor bg = tc.baseBg;
+    bg.setAlpha(240);
+    painter.setPen(QPen(tc.border, 1.2));
+    painter.setBrush(bg);
+    painter.drawRoundedRect(card, 8.0, 8.0);
+
+    painter.setFont(titleFont);
+    painter.setPen(tc.primaryText);
+    const QString elidedHeader = fmTitle.elidedText(header, Qt::ElideRight, int(cardW - 24.0));
+    painter.drawText(QRectF(card.left() + 12.0, card.top() + 7.0, cardW - 24.0, 20.0),
+                     Qt::AlignLeft | Qt::AlignVCenter, elidedHeader);
+
+    painter.setPen(QPen(tc.border, 1.0));
+    painter.drawLine(QPointF(card.left() + 12.0, card.top() + 31.0),
+                     QPointF(card.right() - 12.0, card.top() + 31.0));
+
+    for (std::size_t i = 0; i < shownCount; ++i) {
+        const ThematicClassEntry& item = legendEntries_[i];
+        const double ry = card.top() + 37.0 + i * rowH;
+
+        const QRectF swatch(card.left() + 12.0, ry + 3.5, 16.0, 13.0);
+        painter.setPen(QPen(tc.border, 1.0));
+        painter.setBrush(item.color.isValid() ? item.color : defaultThematicClassColor(item.classId));
+        painter.drawRoundedRect(swatch, 3.0, 3.0);
+
+        const QString& mtext = metricTexts[static_cast<int>(i)];
+        const int mw = mtext.isEmpty() ? 0 : (fmMetric.horizontalAdvance(mtext) + 8);
+
+        painter.setFont(rowFont);
+        painter.setPen(tc.primaryText);
+        const int availNameW = std::max(40, int(cardW - 44.0 - mw));
+        const QString elidedName = fmRow.elidedText(item.className, Qt::ElideRight, availNameW);
+        painter.drawText(QRectF(card.left() + 34.0, ry, double(availNameW), 20.0),
+                         Qt::AlignLeft | Qt::AlignVCenter, elidedName);
+
+        if (!mtext.isEmpty()) {
+            painter.setFont(metricFont);
+            painter.setPen(tc.secondaryText);
+            painter.drawText(QRectF(card.right() - 12.0 - mw, ry, double(mw), 20.0),
+                             Qt::AlignRight | Qt::AlignVCenter, mtext);
+        }
+    }
 
     painter.restore();
 }
@@ -926,14 +1155,12 @@ void RasterCanvas::paintEvent(QPaintEvent*) {
     if (isSwipeActive()) {
         const int splitX = std::clamp(int(std::round(swipeRatio_ * width())), 0, width());
 
-        // 左半侧裁剪绘制主图层 [0, splitX]
         painter.save();
         painter.setClipRect(QRect(0, 0, splitX, height()));
         drawFallbackTilesForLayer(painter, 0);
         drawVisibleTilesForLayer(painter, 0, &missingCount, &firstError);
         painter.restore();
 
-        // 右半侧裁剪绘制对比图层 [splitX, width()]
         painter.save();
         painter.setClipRect(QRect(splitX, 0, width() - splitX, height()));
         painter.fillRect(QRect(splitX, 0, width() - splitX, height()), tc.canvasBackdrop);
@@ -941,13 +1168,17 @@ void RasterCanvas::paintEvent(QPaintEvent*) {
         drawVisibleTilesForLayer(painter, 1, &missingCount, &firstError);
         painter.restore();
 
+        drawVectorOverlay(painter);
         const bool bannerVisible = (missingCount > 0 || !firstError.isEmpty());
         drawStatusBanner(painter, missingCount, firstError);
         drawSwipeOverlay(painter, splitX, bannerVisible);
+        drawThematicLegendCard(painter);
     } else {
         drawFallbackTilesForLayer(painter, 0);
         drawVisibleTilesForLayer(painter, 0, &missingCount, &firstError);
+        drawVectorOverlay(painter);
         drawStatusBanner(painter, missingCount, firstError);
+        drawThematicLegendCard(painter);
     }
 }
 
@@ -969,7 +1200,6 @@ void RasterCanvas::wheelEvent(QWheelEvent* event) {
 }
 
 void RasterCanvas::mousePressEvent(QMouseEvent* event) {
-    // Ctrl + 左键采集控制点坐标（首像元中心为 (0, 0)）。
     if (document_ && document_->isOpen() &&
         event->button() == Qt::LeftButton &&
         (event->modifiers() & Qt::ControlModifier) &&
@@ -985,7 +1215,6 @@ void RasterCanvas::mousePressEvent(QMouseEvent* event) {
         return;
     }
 
-    // 命中双图层卷帘分割线时优先拖拽卷帘手柄。
     if (event->button() == Qt::LeftButton && hitSwipeDivider(event->position())) {
         draggingSwipe_ = true;
         hoveringSwipe_ = true;
