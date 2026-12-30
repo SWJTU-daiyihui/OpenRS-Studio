@@ -1,29 +1,33 @@
 // ============================================================================
-// openrs_bench.cpp — OpenRS Studio Quantitative Multi-Core Benchmark Suite
+// openrs_bench.cpp — OpenRS Studio v2.0 Quantitative Multi-Core & AI Benchmark
 // ----------------------------------------------------------------------------
-// Standalone C++17 CLI benchmark evaluating single-thread (1T) vs OpenMP
-// multi-thread (NT) wall-clock execution time, speedup (T1 / TN), and pixel
-// throughput (MPixels/s) across heavy remote sensing raster workloads:
+// Standalone C++17 CLI benchmark evaluating single-thread (1T) vs multi-thread
+// (NT) wall-clock execution time, speedup (T1 / TN), and pixel throughput
+// (MPixels/s) across 12 heavy remote sensing & geospatial AI workloads:
 //   1. Gram-Schmidt Pansharpening Fusion (512x512x4 MS + 2048x2048 Pan -> 4.19 MP)
 //   2. PCA Pansharpening Fusion          (512x512x4 MS + 2048x2048 Pan -> 4.19 MP)
-//   3. Fusion Quality Evaluation (12 Metrics, Full-Res + Wald, 2048x2048x4)
-//   4. Spatial 5x5 Gaussian Convolution  (2048x2048x4 -> 4.19 MP, 16.78 M samples)
-//   5. Spatial 3x3 Median Filter         (2048x2048x4 -> 4.19 MP, 16.78 M samples)
+//   3. Fusion Quality Evaluation         (12 Metrics, Full-Res + Wald, 2048x2048x4)
+//   4. Spatial 5x5 Gaussian Convolution  (2048x2048x4 -> 4.19 MP)
+//   5. Spatial 3x3 Median Filter         (2048x2048x4 -> 4.19 MP)
 //   6. K-Means Unsupervised Clustering   (2048x2048x4, K=6, 15 iterations)
 //   7. Maximum Likelihood Classification (2048x2048x4, 4 classes, 4 bands)
-//   8. Bi-Temporal CVA Change Detection  (2048x2048x4 T1/T2, Otsu + morphology)
+//   8. Bi-Temporal CVA Change Detection  (2048x2048x4 T1/T2, Otsu + 7x7 morphology)
 //   9. Sliding-Window GLCM Texture       (1024x1024x1, 7x7 window, 32 gray levels)
 //  10. GMM-EM Probabilistic Clustering   (1024x1024x1, K=4, 10 EM iterations)
+//  11. ONNX Overlap-Tile AI Segmentation (1024x1024x4, 128x128 tiles, 32px Hann)
+//  12. OGR Sieve + GeoJSON Vectorization (1024x1024x1 thematic -> OGR polygons)
 //
 // Usage:
 //   openrs_bench [--output <report.md>] [--threads <N>]
 // ============================================================================
 
+#include "RasterAiInference.h"
 #include "RasterChangeDetection.h"
 #include "RasterClassification.h"
 #include "RasterEnhancement.h"
 #include "RasterFusion.h"
 #include "RasterTexture.h"
+#include "RasterVectorize.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -49,6 +53,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -104,6 +109,174 @@ public:
 private:
     std::uint64_t state_;
 };
+
+// ----------------------------------------------------------------------------
+// Minimal Self-Contained ONNX Opset 13 Protobuf Builder
+// Synthesizes a valid 3-layer 4-band -> 4-class Conv2D + ReLU CNN .onnx model
+// whenever samples/models/landcover_4band_seg.onnx is not present in the working
+// directory, keeping openrs_bench 100% standalone.
+// ----------------------------------------------------------------------------
+namespace OnnxProtoBuilder {
+
+void appendVarint(std::string* buf, std::uint64_t v) {
+    while (v >= 0x80ULL) {
+        buf->push_back(static_cast<char>((v & 0x7FULL) | 0x80ULL));
+        v >>= 7;
+    }
+    buf->push_back(static_cast<char>(v & 0x7FULL));
+}
+
+void appendTag(std::string* buf, std::uint32_t fieldNumber, std::uint32_t wireType) {
+    appendVarint(buf, (static_cast<std::uint64_t>(fieldNumber) << 3) | wireType);
+}
+
+void appendVarintField(std::string* buf, std::uint32_t fieldNumber, std::uint64_t value) {
+    appendTag(buf, fieldNumber, 0);
+    appendVarint(buf, value);
+}
+
+void appendBytesField(std::string* buf, std::uint32_t fieldNumber, const std::string& payload) {
+    appendTag(buf, fieldNumber, 2);
+    appendVarint(buf, payload.size());
+    buf->append(payload);
+}
+
+std::string buildAttrInts(const std::string& name, const std::vector<std::int64_t>& values) {
+    std::string a;
+    appendBytesField(&a, 1, name);
+    for (std::int64_t v : values) {
+        appendVarintField(&a, 8, static_cast<std::uint64_t>(v));
+    }
+    appendVarintField(&a, 20, 7); // AttributeProto::INTS = 7
+    return a;
+}
+
+std::string buildFloatInitializer(const std::string& name,
+                                  const std::vector<std::int64_t>& dims,
+                                  const std::vector<float>& values) {
+    std::string t;
+    for (std::int64_t d : dims) {
+        appendVarintField(&t, 1, static_cast<std::uint64_t>(d));
+    }
+    appendVarintField(&t, 2, 1); // TensorProto::FLOAT = 1
+    appendBytesField(&t, 8, name);
+    std::string raw(values.size() * sizeof(float), '\0');
+    if (!values.empty()) {
+        std::memcpy(&raw[0], values.data(), values.size() * sizeof(float));
+    }
+    appendBytesField(&t, 9, raw);
+    return t;
+}
+
+std::string build4DValueInfo(const std::string& name, std::int64_t n, std::int64_t c) {
+    auto dimVal = [](std::int64_t v) {
+        std::string d;
+        appendVarintField(&d, 1, static_cast<std::uint64_t>(v));
+        return d;
+    };
+    auto dimParam = [](const std::string& p) {
+        std::string d;
+        appendBytesField(&d, 2, p);
+        return d;
+    };
+    std::string shape;
+    appendBytesField(&shape, 1, dimVal(n));
+    appendBytesField(&shape, 1, dimVal(c));
+    appendBytesField(&shape, 1, dimParam("H"));
+    appendBytesField(&shape, 1, dimParam("W"));
+
+    std::string tensorType;
+    appendVarintField(&tensorType, 1, 1); // FLOAT = 1
+    appendBytesField(&tensorType, 2, shape);
+
+    std::string typeProto;
+    appendBytesField(&typeProto, 1, tensorType);
+
+    std::string vi;
+    appendBytesField(&vi, 1, name);
+    appendBytesField(&vi, 2, typeProto);
+    return vi;
+}
+
+std::string buildNode(const std::string& opType,
+                      const std::string& name,
+                      const std::vector<std::string>& inputs,
+                      const std::vector<std::string>& outputs,
+                      const std::vector<std::string>& attrs = {}) {
+    std::string n;
+    for (const auto& in : inputs) appendBytesField(&n, 1, in);
+    for (const auto& out : outputs) appendBytesField(&n, 2, out);
+    appendBytesField(&n, 3, name);
+    appendBytesField(&n, 4, opType);
+    for (const auto& at : attrs) appendBytesField(&n, 5, at);
+    return n;
+}
+
+bool writeSynthetic4BandSegOnnx(const QString& path) {
+    DeterministicRng rng(0x202604B00CULL);
+    auto initWeights = [&](std::size_t n, double scale) {
+        std::vector<float> w(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            w[i] = static_cast<float>(rng.normal(0.0, scale));
+        }
+        return w;
+    };
+
+    // Architecture: Conv(4->16, 3x3, pad=1) -> Relu -> Conv(16->16, 3x3, pad=1) -> Relu -> Conv(16->4, 1x1)
+    const auto w1 = initWeights(16 * 4 * 3 * 3, 0.25);
+    const std::vector<float> b1(16, 0.05f);
+    const auto w2 = initWeights(16 * 16 * 3 * 3, 0.18);
+    const std::vector<float> b2(16, 0.02f);
+    const auto w3 = initWeights(4 * 16 * 1 * 1, 0.30);
+    const std::vector<float> b3 = {-0.10f, 0.08f, -0.04f, 0.06f};
+
+    const std::vector<std::string> conv3x3Attrs = {
+        buildAttrInts("kernel_shape", {3, 3}),
+        buildAttrInts("pads", {1, 1, 1, 1}),
+        buildAttrInts("strides", {1, 1})
+    };
+    const std::vector<std::string> conv1x1Attrs = {
+        buildAttrInts("kernel_shape", {1, 1}),
+        buildAttrInts("pads", {0, 0, 0, 0}),
+        buildAttrInts("strides", {1, 1})
+    };
+
+    std::string graph;
+    appendBytesField(&graph, 1, buildNode("Conv", "conv1", {"input", "w1", "b1"}, {"h1"}, conv3x3Attrs));
+    appendBytesField(&graph, 1, buildNode("Relu", "relu1", {"h1"}, {"a1"}));
+    appendBytesField(&graph, 1, buildNode("Conv", "conv2", {"a1", "w2", "b2"}, {"h2"}, conv3x3Attrs));
+    appendBytesField(&graph, 1, buildNode("Relu", "relu2", {"h2"}, {"a2"}));
+    appendBytesField(&graph, 1, buildNode("Conv", "conv3", {"a2", "w3", "b3"}, {"logits"}, conv1x1Attrs));
+    appendBytesField(&graph, 2, "openrs_bench_4band_seg");
+    appendBytesField(&graph, 5, buildFloatInitializer("w1", {16, 4, 3, 3}, w1));
+    appendBytesField(&graph, 5, buildFloatInitializer("b1", {16}, b1));
+    appendBytesField(&graph, 5, buildFloatInitializer("w2", {16, 16, 3, 3}, w2));
+    appendBytesField(&graph, 5, buildFloatInitializer("b2", {16}, b2));
+    appendBytesField(&graph, 5, buildFloatInitializer("w3", {4, 16, 1, 1}, w3));
+    appendBytesField(&graph, 5, buildFloatInitializer("b3", {4}, b3));
+    appendBytesField(&graph, 11, build4DValueInfo("input", 1, 4));
+    appendBytesField(&graph, 12, build4DValueInfo("logits", 1, 4));
+
+    std::string opset;
+    appendBytesField(&opset, 1, "");
+    appendVarintField(&opset, 2, 13);
+
+    std::string model;
+    appendVarintField(&model, 1, 7); // ir_version = 7
+    appendBytesField(&model, 2, "OpenRS-Studio-Bench");
+    appendBytesField(&model, 7, graph);
+    appendBytesField(&model, 8, opset);
+
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    f.write(model.data(), static_cast<qint64>(model.size()));
+    f.close();
+    return true;
+}
+
+} // namespace OnnxProtoBuilder
 
 QString queryCpuModel() {
 #ifdef _WIN32
@@ -173,9 +346,7 @@ void removeOutputArtifacts(const QString& outputPath) {
     QFile::remove(outputPath + QStringLiteral(".tmp"));
 }
 
-// Writes an uncompressed tiled Float32 GeoTIFF fixture with UTM Zone 48N CRS
-// so sequential GDAL input reads reflect memory bandwidth rather than single-threaded
-// LZW input decompression overhead.
+// Writes an uncompressed tiled GeoTIFF fixture with UTM Zone 48N CRS.
 void writeSyntheticGeoTiff(const QString& path,
                            int width,
                            int height,
@@ -250,11 +421,47 @@ struct SyntheticFixtures {
     QString fusedRefPath;
     QString ms2048T1Path;
     QString ms2048T2Path;
+    QString ms1024Path;
     QString tex1024Path;
+    QString thematic1024Path;
+    QString onnxModelPath;
     std::vector<TrainingRegion> mlcTrainingRegions;
 };
 
-// Builds all synthetic remote sensing GeoTIFF fixtures in tempDir.
+QString resolveOrCreateBenchmarkOnnxModel(const QString& tempDirPath) {
+    QStringList candidateRoots;
+    candidateRoots << QDir::currentPath();
+    if (!QCoreApplication::applicationDirPath().isEmpty()) {
+        QDir appDir(QCoreApplication::applicationDirPath());
+        candidateRoots << appDir.absolutePath();
+        if (appDir.cdUp()) {
+            candidateRoots << appDir.absolutePath();
+            if (appDir.cdUp()) {
+                candidateRoots << appDir.absolutePath();
+            }
+        }
+    }
+    for (const QString& root : candidateRoots) {
+        const QString bundled =
+            QDir(root).filePath(QStringLiteral("samples/models/landcover_4band_seg.onnx"));
+        if (QFileInfo::exists(bundled)) {
+            OnnxModelInfo info;
+            QString err;
+            if (!onnxRuntimeAvailable() ||
+                (inspectOnnxModel(bundled, &info, &err) && info.expectedChannels == 4)) {
+                return QFileInfo(bundled).absoluteFilePath();
+            }
+        }
+    }
+    const QString synthModel =
+        QDir(tempDirPath).filePath(QStringLiteral("bench_4band_cnn_seg.onnx"));
+    if (!OnnxProtoBuilder::writeSynthetic4BandSegOnnx(synthModel)) {
+        throw std::runtime_error("Failed writing synthetic ONNX benchmark model.");
+    }
+    return synthModel;
+}
+
+// Builds all synthetic remote sensing GeoTIFF & ONNX fixtures in tempDir.
 SyntheticFixtures generateFixtures(const QString& tempDirPath) {
     SyntheticFixtures fx;
     const QDir dir(tempDirPath);
@@ -263,13 +470,13 @@ SyntheticFixtures generateFixtures(const QString& tempDirPath) {
     fx.fusedRefPath = dir.filePath(QStringLiteral("bench_fused_gs_ref_2048x2048_4b.tif"));
     fx.ms2048T1Path = dir.filePath(QStringLiteral("bench_ms_2048x2048_4b_t1.tif"));
     fx.ms2048T2Path = dir.filePath(QStringLiteral("bench_ms_2048x2048_4b_t2.tif"));
+    fx.ms1024Path = dir.filePath(QStringLiteral("bench_ms_1024x1024_4b.tif"));
     fx.tex1024Path = dir.filePath(QStringLiteral("bench_tex_1024x1024_1b.tif"));
+    fx.thematic1024Path = dir.filePath(QStringLiteral("bench_thematic_1024x1024_1b.tif"));
+    fx.onnxModelPath = resolveOrCreateBenchmarkOnnxModel(tempDirPath);
 
     // ------------------------------------------------------------------------
-    // 1. 2048x2048x4 Multispectral Scene (T1 & T2) + 4 ROI Anchors for MLC
-    //    6 overlapping spectral endmembers + smooth topographic modulation +
-    //    realistic sensor noise so K-Means (K=6, 15 iters) and MLC (4 classes)
-    //    exercise full numerical paths.
+    // 1. 2048x2048x4 Multispectral Scene (T1 & T2) + 1024x1024x4 Crop + 4 ROIs
     // ------------------------------------------------------------------------
     {
         constexpr int W = 2048;
@@ -279,8 +486,6 @@ SyntheticFixtures generateFixtures(const QString& tempDirPath) {
         std::vector<float> t1(plane * B, 0.0f);
         std::vector<float> t2(plane * B, 0.0f);
 
-        // 6 realistic 4-band surface reflectance DN endmembers (Blue, Green, Red, NIR):
-        // 0: Deep Water, 1: Dense Forest, 2: Cropland, 3: Bare Soil, 4: Urban Asphalt, 5: Bright Roof
         const double endmembers[6][4] = {
             {320.0, 410.0, 260.0, 140.0},
             {380.0, 620.0, 340.0, 2150.0},
@@ -290,7 +495,6 @@ SyntheticFixtures generateFixtures(const QString& tempDirPath) {
             {1580.0, 1660.0, 1740.0, 1820.0}
         };
 
-        // Four 64x64 pure-class anchor boxes for Maximum Likelihood Classification (classes 1..4)
         const TrainingRegion r1{1, 96, 96, 64, 64, {}};
         const TrainingRegion r2{2, 1720, 120, 64, 64, {}};
         const TrainingRegion r3{3, 140, 1720, 64, 64, {}};
@@ -308,7 +512,6 @@ SyntheticFixtures generateFixtures(const QString& tempDirPath) {
                 const std::size_t idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(W) +
                                         static_cast<std::size_t>(x);
 
-                // Smooth continuous spatial mixing weights across 6 land-cover types
                 double w[6];
                 const double riverDist = std::abs(ny - (0.32 + 0.12 * std::sin(2.0 * kPi * nx * 1.5)));
                 w[0] = std::exp(-riverDist * riverDist / 0.0045);
@@ -322,7 +525,6 @@ SyntheticFixtures generateFixtures(const QString& tempDirPath) {
                                             : 0.12;
                 w[5] = roadGrid * (0.3 + 0.7 * nx * ny);
 
-                // Override inside the 4 pure ROI training anchors so MLC training covariance is clean
                 auto inRect = [&](const TrainingRegion& r) {
                     return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
                 };
@@ -344,7 +546,6 @@ SyntheticFixtures generateFixtures(const QString& tempDirPath) {
                 const double topoShade =
                     1.0 + 0.08 * std::cos(2.0 * kPi * nx * 6.0) * std::sin(2.0 * kPi * ny * 5.0);
 
-                // Coherent bi-temporal change patches for CVA benchmark (~7% of scene area)
                 const bool urbanExpansionChange =
                     (x >= 520 && x < 920 && y >= 560 && y < 880) ||
                     ((x - 1380) * (x - 1380) + (y - 980) * (y - 980) < 180 * 180);
@@ -379,10 +580,24 @@ SyntheticFixtures generateFixtures(const QString& tempDirPath) {
         writeSyntheticGeoTiff(fx.ms2048T1Path, W, H, B, 2.5, t1);
         writeSyntheticGeoTiff(fx.ms2048T2Path, W, H, B, 2.5, t2);
 
+        // 1024x1024x4 sub-scene for ONNX Overlap-Tile AI Segmentation benchmark
+        constexpr int AI_W = 1024;
+        constexpr int AI_H = 1024;
+        const std::size_t aiPlane = static_cast<std::size_t>(AI_W) * static_cast<std::size_t>(AI_H);
+        std::vector<float> ms1024(aiPlane * B, 0.0f);
+        for (int b = 0; b < B; ++b) {
+            for (int y = 0; y < AI_H; ++y) {
+                const float* srcRow = t1.data() + static_cast<std::size_t>(b) * plane +
+                                      static_cast<std::size_t>(y) * static_cast<std::size_t>(W);
+                float* dstRow = ms1024.data() + static_cast<std::size_t>(b) * aiPlane +
+                                static_cast<std::size_t>(y) * static_cast<std::size_t>(AI_W);
+                std::copy_n(srcRow, AI_W, dstRow);
+            }
+        }
+        writeSyntheticGeoTiff(fx.ms1024Path, AI_W, AI_H, B, 2.5, ms1024);
+
         // --------------------------------------------------------------------
         // 2. 1:4 Pansharpening Pair: 512x512x4 MS (10 m) + 2048x2048x1 Pan (2.5 m)
-        //    Pan combines broadband visible/NIR luminance with high-frequency
-        //    spatial edges; MS is 4x4 box-downsampled from T1 multispectral.
         // --------------------------------------------------------------------
         constexpr int MS_W = 512;
         constexpr int MS_H = 512;
@@ -440,13 +655,13 @@ SyntheticFixtures generateFixtures(const QString& tempDirPath) {
     }
 
     // ------------------------------------------------------------------------
-    // 3. 1024x1024x1 Single-Band Textured Scene for GLCM (7x7, 32 levels)
-    //    and GMM-EM Clustering (K=4, 10 iterations)
+    // 3. 1024x1024x1 Textured Scene (GLCM / GMM) & 1024x1024x1 Thematic Map
     // ------------------------------------------------------------------------
     {
         constexpr int W = 1024;
         constexpr int H = 1024;
         std::vector<float> tex(static_cast<std::size_t>(W) * static_cast<std::size_t>(H), 0.0f);
+        std::vector<float> thematic(static_cast<std::size_t>(W) * static_cast<std::size_t>(H), 1.0f);
         const double modes[4] = {240.0, 680.0, 1180.0, 1720.0};
 
 #ifdef _OPENMP
@@ -457,6 +672,10 @@ SyntheticFixtures generateFixtures(const QString& tempDirPath) {
             const double ny = static_cast<double>(y) / static_cast<double>(H);
             for (int x = 0; x < W; ++x) {
                 const double nx = static_cast<double>(x) / static_cast<double>(W);
+                const std::size_t idx =
+                    static_cast<std::size_t>(y) * static_cast<std::size_t>(W) +
+                    static_cast<std::size_t>(x);
+
                 const double zoneField =
                     1.5 + 1.45 * std::sin(2.0 * kPi * (1.2 * nx + 0.9 * ny)) +
                     0.55 * std::cos(2.0 * kPi * (2.3 * nx - 1.7 * ny));
@@ -471,15 +690,22 @@ SyntheticFixtures generateFixtures(const QString& tempDirPath) {
                     65.0 * (((x / 3 + y / 4) % 2 == 0) ? 1.0 : -1.0);
                 const double val =
                     std::clamp(blendedMean + microTexture + rng.normal(0.0, 95.0), 20.0, 2400.0);
-                tex[static_cast<std::size_t>(y) * static_cast<std::size_t>(W) +
-                    static_cast<std::size_t>(x)] = static_cast<float>(val);
+                tex[idx] = static_cast<float>(val);
+
+                // Coherent 4-class thematic parcels + realistic salt-and-pepper speckle for OGR Sieve+Polygonize
+                int cls = std::clamp(static_cast<int>(std::floor(pos + 0.5)) + 1, 1, 4);
+                if (rng.uniform01() < 0.004) {
+                    cls = ((cls % 4) + 1);
+                }
+                thematic[idx] = static_cast<float>(cls);
             }
         }
 
         writeSyntheticGeoTiff(fx.tex1024Path, W, H, 1, 5.0, tex);
+        writeSyntheticGeoTiff(fx.thematic1024Path, W, H, 1, 2.8, thematic);
     }
 
-    // Pre-generate reference Gram-Schmidt fused GeoTIFF for the standalone Fusion Evaluation benchmark.
+    // Pre-generate reference Gram-Schmidt fused GeoTIFF for Fusion Evaluation benchmark.
     {
         FusionOptions gsOpts;
         gsOpts.method = FusionMethod::GramSchmidt;
@@ -503,7 +729,8 @@ struct BenchmarkCase {
     double megaPixels = 0.0;
     QString tempOutputPath;
     int repetitions = 2;
-    std::function<bool(QString* error)> runner;
+    bool parallelKernel = true;
+    std::function<bool(int threads, QString* error)> runner;
 };
 
 struct BenchmarkResult {
@@ -514,17 +741,16 @@ struct BenchmarkResult {
     double timeNThreadsMs = 0.0;
     double speedup = 1.0;
     double throughputMPixelsPerSec = 0.0;
+    bool parallelKernel = true;
 };
 
 double measureMedianMs(int threads,
                        int repetitions,
                        const QString& outputToClean,
-                       const std::function<bool(QString* error)>& fn) {
+                       const std::function<bool(int threads, QString* error)>& fn) {
 #ifdef _OPENMP
     omp_set_dynamic(0);
     omp_set_num_threads(threads);
-#else
-    (void)threads;
 #endif
 
     std::vector<double> samples;
@@ -534,7 +760,7 @@ double measureMedianMs(int threads,
         removeOutputArtifacts(outputToClean);
         QString error;
         const auto t0 = std::chrono::steady_clock::now();
-        const bool ok = fn(&error);
+        const bool ok = fn(threads, &error);
         const auto t1 = std::chrono::steady_clock::now();
         if (!ok) {
             throw std::runtime_error("Benchmark execution failed: " + error.toStdString());
@@ -585,19 +811,23 @@ int main(int argc, char* argv[]) {
     }
 #endif
 
-    QTemporaryDir tempDir;
+    std::unique_ptr<QTemporaryDir> tempDirPtr = std::make_unique<QTemporaryDir>();
+    if (!tempDirPtr->isValid()) {
+        tempDirPtr = std::make_unique<QTemporaryDir>(
+            QDir::current().filePath(QStringLiteral(".openrs_bench_tmp_XXXXXX")));
+    }
+    QTemporaryDir& tempDir = *tempDirPtr;
     if (!tempDir.isValid()) {
         std::cerr << "[openrs_bench] Failed to create temporary benchmark directory.\n";
         return 1;
     }
 
     try {
-        std::cerr << "[openrs_bench] Generating synthetic GeoTIFF benchmark fixtures in "
+        std::cerr << "[openrs_bench] Generating synthetic GeoTIFF & ONNX benchmark fixtures in "
                   << tempDir.path().toStdString() << " ...\n";
         const SyntheticFixtures fx = generateFixtures(tempDir.path());
         const QDir outDir(tempDir.path());
 
-        // Normalized 5x5 Gaussian spatial convolution kernel (sigma = 1.15)
         const std::vector<double> gaussian5x5 = {
             1.0 / 273.0,  4.0 / 273.0,  7.0 / 273.0,  4.0 / 273.0, 1.0 / 273.0,
             4.0 / 273.0, 16.0 / 273.0, 26.0 / 273.0, 16.0 / 273.0, 4.0 / 273.0,
@@ -620,7 +850,8 @@ int main(int argc, char* argv[]) {
                 kMp2048,
                 outPath,
                 2,
-                [fx, outPath](QString* err) {
+                true,
+                [fx, outPath](int, QString* err) {
                     FusionOptions opts;
                     opts.method = FusionMethod::GramSchmidt;
                     opts.resampling = FusionResampling::Bilinear;
@@ -641,7 +872,8 @@ int main(int argc, char* argv[]) {
                 kMp2048,
                 outPath,
                 2,
-                [fx, outPath](QString* err) {
+                true,
+                [fx, outPath](int, QString* err) {
                     FusionOptions opts;
                     opts.method = FusionMethod::Pca;
                     opts.resampling = FusionResampling::Bilinear;
@@ -661,7 +893,8 @@ int main(int argc, char* argv[]) {
                 kMp2048,
                 QString(),
                 2,
-                [fx](QString* err) {
+                true,
+                [fx](int, QString* err) {
                     FusionReport report;
                     return evaluateFusion(fx.fusedRefPath, fx.ms512Path, fx.pan2048Path, &report, err);
                 }
@@ -677,7 +910,8 @@ int main(int argc, char* argv[]) {
                 kMp2048,
                 outPath,
                 2,
-                [fx, outPath, gaussian5x5](QString* err) {
+                true,
+                [fx, outPath, gaussian5x5](int, QString* err) {
                     EnhancementOptions opts;
                     opts.method = EnhancementMethod::CustomConvolution;
                     opts.band = 0;
@@ -697,7 +931,8 @@ int main(int argc, char* argv[]) {
                 kMp2048,
                 outPath,
                 2,
-                [fx, outPath](QString* err) {
+                true,
+                [fx, outPath](int, QString* err) {
                     EnhancementOptions opts;
                     opts.method = EnhancementMethod::Median;
                     opts.band = 0;
@@ -716,7 +951,8 @@ int main(int argc, char* argv[]) {
                 kMp2048,
                 outPath,
                 2,
-                [fx, outPath](QString* err) {
+                true,
+                [fx, outPath](int, QString* err) {
                     ClassificationOptions opts;
                     opts.method = ClassificationMethod::KMeans;
                     opts.bands = {1, 2, 3, 4};
@@ -738,7 +974,8 @@ int main(int argc, char* argv[]) {
                 kMp2048,
                 outPath,
                 2,
-                [fx, outPath](QString* err) {
+                true,
+                [fx, outPath](int, QString* err) {
                     ClassificationOptions opts;
                     opts.method = ClassificationMethod::MaximumLikelihood;
                     opts.bands = {1, 2, 3, 4};
@@ -759,7 +996,8 @@ int main(int argc, char* argv[]) {
                 kMp2048,
                 outPath,
                 2,
-                [fx, outPath](QString* err) {
+                true,
+                [fx, outPath](int, QString* err) {
                     ChangeDetectionOptions opts;
                     opts.method = ChangeMethod::Cva;
                     opts.thresholdMode = ChangeThresholdMode::Otsu;
@@ -781,7 +1019,8 @@ int main(int argc, char* argv[]) {
                 kMp1024,
                 outPath,
                 2,
-                [fx, outPath](QString* err) {
+                true,
+                [fx, outPath](int, QString* err) {
                     GlcmOptions opts;
                     opts.band = 1;
                     opts.windowSize = 7;
@@ -802,7 +1041,8 @@ int main(int argc, char* argv[]) {
                 kMp1024,
                 outPath,
                 2,
-                [fx, outPath](QString* err) {
+                true,
+                [fx, outPath](int, QString* err) {
                     ClassificationOptions opts;
                     opts.method = ClassificationMethod::Gmm;
                     opts.bands = {1};
@@ -816,6 +1056,66 @@ int main(int argc, char* argv[]) {
             });
         }
 
+        // 11. ONNX Runtime Overlap-Tile Hann-Blended AI Segmentation (v2.0)
+        if (onnxRuntimeAvailable()) {
+            const QString outPath = outDir.filePath(QStringLiteral("out_onnx_ai_seg.tif"));
+            cases.push_back(BenchmarkCase{
+                QStringLiteral("ONNX Overlap-Tile AI Segmentation (Hann 128/32)"),
+                QStringLiteral("1024x1024x4 -> 4 Classes"),
+                kMp1024,
+                outPath,
+                2,
+                true,
+                [fx, outPath](int threads, QString* err) {
+                    OnnxSegmentationOptions opts;
+                    opts.modelPath = fx.onnxModelPath;
+                    opts.bandIndices = {1, 2, 3, 4};
+                    opts.tileSize = 128;
+                    opts.overlap = 32;
+                    opts.useHannBlending = true;
+                    opts.normalization = OnnxNormalizationMode::Scale01FromMinMax;
+                    opts.classNames = {
+                        QStringLiteral("Water"),
+                        QStringLiteral("Vegetation"),
+                        QStringLiteral("Urban"),
+                        QStringLiteral("BareSoil")
+                    };
+                    opts.intraOpThreads = threads;
+                    OnnxSegmentationReport report;
+                    return runOnnxSemanticSegmentation(fx.ms1024Path, outPath, opts, &report, err);
+                }
+            });
+        }
+
+        // 12. GDAL/OGR Thematic Sieve + GeoJSON Polygonization (v2.0)
+        {
+            const QString outPath = outDir.filePath(QStringLiteral("out_polygons.geojson"));
+            cases.push_back(BenchmarkCase{
+                QStringLiteral("OGR Sieve + Polygonization (GeoJSON + Area m^2)"),
+                QStringLiteral("1024x1024x1 Thematic -> Polygons"),
+                kMp1024,
+                outPath,
+                2,
+                false,
+                [fx, outPath](int, QString* err) {
+                    VectorizeOptions opts;
+                    opts.bandIndex = 1;
+                    opts.eightConnected = true;
+                    opts.minPatchPixels = 8;
+                    opts.excludeZeroAndNoData = true;
+                    opts.format = VectorExportFormat::GeoJson;
+                    opts.orderedClassNames = {
+                        QStringLiteral("Water"),
+                        QStringLiteral("Vegetation"),
+                        QStringLiteral("Urban"),
+                        QStringLiteral("BareSoil")
+                    };
+                    VectorizeReport report;
+                    return vectorizeThematicRaster(fx.thematic1024Path, outPath, opts, &report, err);
+                }
+            });
+        }
+
         std::vector<BenchmarkResult> results;
         results.reserve(cases.size());
 
@@ -824,16 +1124,17 @@ int main(int argc, char* argv[]) {
             std::cerr << "[openrs_bench] (" << (i + 1) << "/" << cases.size() << ") "
                       << bc.name.toStdString() << " ...\n";
 
-            // Untimed warm-up run at maxThreads to prime OS file cache and OpenMP thread pool
+            // Untimed warm-up run at maxThreads to prime OS file cache, ORT arena, and OpenMP pool
             (void)measureMedianMs(maxThreads, 1, bc.tempOutputPath, bc.runner);
 
             const double tN =
                 measureMedianMs(maxThreads, bc.repetitions, bc.tempOutputPath, bc.runner);
-            const double t1 =
-                measureMedianMs(1, bc.repetitions, bc.tempOutputPath, bc.runner);
+            const double t1 = bc.parallelKernel
+                ? measureMedianMs(1, bc.repetitions, bc.tempOutputPath, bc.runner)
+                : tN;
 
             const double safeTN = std::max(0.01, tN);
-            const double speedup = t1 / safeTN;
+            const double speedup = bc.parallelKernel ? (t1 / safeTN) : 1.0;
             const double throughput = bc.megaPixels / (safeTN / 1000.0);
 
             results.push_back(BenchmarkResult{
@@ -843,30 +1144,47 @@ int main(int argc, char* argv[]) {
                 t1,
                 tN,
                 speedup,
-                throughput
+                throughput,
+                bc.parallelKernel
             });
         }
 
-        double geomeanLogSum = 0.0;
-        double arithmeticSpeedupSum = 0.0;
+        double parallelGeomeanLogSum = 0.0;
+        double parallelArithmeticSum = 0.0;
+        int parallelCount = 0;
         double peakSpeedup = 0.0;
         QString peakWorkloadName;
+        double onnxThroughput = 0.0;
+        double ogrThroughput = 0.0;
+
         for (const auto& r : results) {
-            geomeanLogSum += std::log(std::max(1e-6, r.speedup));
-            arithmeticSpeedupSum += r.speedup;
-            if (r.speedup > peakSpeedup) {
-                peakSpeedup = r.speedup;
-                peakWorkloadName = r.name;
+            if (r.parallelKernel) {
+                parallelGeomeanLogSum += std::log(std::max(1e-6, r.speedup));
+                parallelArithmeticSum += r.speedup;
+                ++parallelCount;
+                if (r.speedup > peakSpeedup) {
+                    peakSpeedup = r.speedup;
+                    peakWorkloadName = r.name;
+                }
+            }
+            if (r.name.startsWith(QStringLiteral("ONNX"))) {
+                onnxThroughput = r.throughputMPixelsPerSec;
+            } else if (r.name.startsWith(QStringLiteral("OGR"))) {
+                ogrThroughput = r.throughputMPixelsPerSec;
             }
         }
+
         const double meanSpeedup =
-            results.empty() ? 1.0 : (arithmeticSpeedupSum / static_cast<double>(results.size()));
+            (parallelCount > 0) ? (parallelArithmeticSum / static_cast<double>(parallelCount)) : 1.0;
         const double geomeanSpeedup =
-            results.empty() ? 1.0 : std::exp(geomeanLogSum / static_cast<double>(results.size()));
+            (parallelCount > 0) ? std::exp(parallelGeomeanLogSum / static_cast<double>(parallelCount)) : 1.0;
 
         const QString cpuModel = queryCpuModel();
         const QString compilerDesc = queryCompilerDescription();
         const QString openMpDesc = queryOpenMpDescription();
+        const QString onnxDesc = onnxRuntimeAvailable()
+            ? QStringLiteral("ONNX Runtime %1 (Overlap-Tile Hann Engine)").arg(onnxRuntimeVersionString())
+            : QStringLiteral("Disabled");
         const QString gdalRelease =
             QString::fromUtf8(GDALVersionInfo("RELEASE_NAME"));
         const QString osDesc = QSysInfo::prettyProductName();
@@ -875,7 +1193,7 @@ int main(int argc, char* argv[]) {
 
         QString markdown;
         QTextStream md(&markdown);
-        md << "# OpenRS Studio Quantitative Multi-Core Benchmark Report\n\n";
+        md << "# OpenRS Studio v2.0 Quantitative Multi-Core & AI Benchmark Report\n\n";
         md << "## Test Environment\n\n";
         md << "| Property | Value |\n";
         md << "| :--- | :--- |\n";
@@ -885,13 +1203,14 @@ int main(int argc, char* argv[]) {
         md << "| **Thread Configuration** | `1` Thread vs `" << maxThreads << "` Threads |\n";
         md << "| **Compiler** | " << compilerDesc << " |\n";
         md << "| **OpenMP Runtime** | " << openMpDesc << " |\n";
-        md << "| **GDAL Version** | GDAL " << gdalRelease << " |\n";
+        md << "| **AI Inference Engine** | " << onnxDesc << " |\n";
+        md << "| **GDAL / OGR Version** | GDAL " << gdalRelease << " |\n";
         md << "| **Qt Version** | Qt " << QString::fromLatin1(qVersion()) << " |\n\n";
 
-        md << "## Benchmark Results (End-to-End File-Level GeoTIFF Pipeline)\n\n";
+        md << "## Benchmark Results (End-to-End File-Level GeoTIFF / OGR / ONNX Pipeline)\n\n";
         md << "> **Methodology**: Each benchmark executes the complete file-level `openrs_alg` pipeline "
-              "(sequential GDAL `RasterIO` input read, in-memory OpenMP numeric computation, and "
-              "LZW-compressed tiled GeoTIFF output commit with `NUM_THREADS` scaling). "
+              "(sequential GDAL `RasterIO` input read, in-memory OpenMP / ONNX Runtime numeric computation, and "
+              "LZW-compressed tiled GeoTIFF or OGR GeoJSON output commit). "
               "Wall-clock latency is measured with `std::chrono::steady_clock` after an untimed "
               "cache/thread-pool warm-up pass, reporting the median of "
            << 2 << " timed runs.\n\n";
@@ -900,11 +1219,14 @@ int main(int argc, char* argv[]) {
            << "-Threads (ms) | Speedup (`T1/TN`) | Throughput (MPixels/s) |\n";
         md << "| :--- | :--- | ---: | ---: | ---: | ---: |\n";
         for (const auto& r : results) {
+            const QString speedupCell = r.parallelKernel
+                ? QStringLiteral("**%1x**").arg(QString::number(r.speedup, 'f', 2))
+                : QStringLiteral("OGR C++");
             md << "| " << r.name
                << " | `" << r.dimensionsLabel << "`"
                << " | " << QString::number(r.time1ThreadMs, 'f', 1)
                << " | " << QString::number(r.timeNThreadsMs, 'f', 1)
-               << " | **" << QString::number(r.speedup, 'f', 2) << "x**"
+               << " | " << speedupCell
                << " | " << QString::number(r.throughputMPixelsPerSec, 'f', 2)
                << " |\n";
         }
@@ -912,14 +1234,21 @@ int main(int argc, char* argv[]) {
         md << "## Summary Metrics\n\n";
         md << "- **Peak Multi-Core Speedup**: **" << QString::number(peakSpeedup, 'f', 2)
            << "x** (" << peakWorkloadName << ")\n";
-        md << "- **Arithmetic Mean Speedup**: **" << QString::number(meanSpeedup, 'f', 2)
-           << "x** across " << results.size() << " workloads\n";
-        md << "- **Geometric Mean Speedup**: **" << QString::number(geomeanSpeedup, 'f', 2)
-           << "x** across " << results.size() << " workloads\n";
+        md << "- **Arithmetic Mean Parallel Speedup**: **" << QString::number(meanSpeedup, 'f', 2)
+           << "x** across " << parallelCount << " parallelized OpenMP/ONNX workloads\n";
+        md << "- **Geometric Mean Parallel Speedup**: **" << QString::number(geomeanSpeedup, 'f', 2)
+           << "x** across " << parallelCount << " parallelized OpenMP/ONNX workloads\n";
+        if (onnxThroughput > 0.0) {
+            md << "- **ONNX Overlap-Tile AI Inference Throughput**: **"
+               << QString::number(onnxThroughput, 'f', 2) << " MPixels/s** (128x128 tiles, 32px 2D Hann blending)\n";
+        }
+        if (ogrThroughput > 0.0) {
+            md << "- **GDAL/OGR Sieve + GeoJSON Polygonization Throughput**: **"
+               << QString::number(ogrThroughput, 'f', 2) << " MPixels/s** (with geodesic/planar m^2 area attributes)\n";
+        }
 
         md.flush();
 
-        // Always print the Markdown report (including table) to stdout
         std::cout << markdown.toUtf8().constData();
         std::cout.flush();
 
