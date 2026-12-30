@@ -1,15 +1,16 @@
 <div align="center">
 
-# OpenRS Studio
+# OpenRS Studio v2.0
 
-**高性能多源遥感影像处理与定量分析桌面工作站**  
-*Modern C++17 Desktop Workstation & Quantitative Algorithm Suite for Multi-Source Remote Sensing Imagery*
+**高性能多源遥感影像处理、AI 智能解译与出版级专题制图桌面工作站**  
+*Modern C++17 Desktop Workstation for Quantitative Remote Sensing, Overlap-Tile ONNX AI Inference & GIS Cartography*
 
+[![Version](https://img.shields.io/badge/Release-v2.0.0-2563EB)](CMakeLists.txt)
 [![Language](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Qt](https://img.shields.io/badge/Qt-6.8-41CD52?logo=qt&logoColor=white)](https://www.qt.io/)
-[![GDAL](https://img.shields.io/badge/GDAL-3.x-5CAE58?logo=osgeo&logoColor=white)](https://gdal.org/)
+[![GDAL/OGR](https://img.shields.io/badge/GDAL%2FOGR-3.x-5CAE58?logo=osgeo&logoColor=white)](https://gdal.org/)
+[![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-1.20_C%2B%2B-005CED?logo=onnx&logoColor=white)](src/alg/RasterAiInference.h)
 [![OpenMP](https://img.shields.io/badge/OpenMP-Multi--Core-F7931E)](benchmarks/openrs_bench.cpp)
-[![CMake](https://img.shields.io/badge/CMake-3.24%2B-064F8C?logo=cmake&logoColor=white)](CMakePresets.json)
 [![CI](https://img.shields.io/badge/CI-GitHub_Actions-2088FF?logo=githubactions&logoColor=white)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -21,20 +22,29 @@
 
 ## 项目简介
 
-**OpenRS Studio** 是一套基于 **C++17、Qt 6.8、GDAL 3.x 与 OpenMP** 从底层自主构建的开源遥感影像处理与定量分析工作站。系统将交互式桌面视图与纯数值计算内核彻底解耦，提供从**多波段异步瓦片浏览、实时光谱剖面探针、双图层同步卷帘对比**，到**辐射地形校正、亚像元几何配准、6 方法全色锐化与 12 项定量评价、特征/纹理提取、双时相变化检测及多元统计分类**的完整闭环能力。
+**OpenRS Studio v2.0** 是一套基于 **C++17、Qt 6.8、GDAL/OGR 3.x、ONNX Runtime C++ SDK 与 OpenMP** 从底层自主构建的开源遥感影像定量分析、深度学习解译与 GIS 制图工作站。系统通过严格的分层静态库架构将异步桌面视图与纯数值计算内核解耦，打通了从**多波段原始影像浏览、辐射地形预处理、几何配准、6 方法全色锐化、C++ 原生重叠滑窗 AI 语义分割，到 OGR 图斑矢量化面积量算与 300-DPI 出版级专题制图**的端到端科研与生产闭环。
 
-- **流畅的大幅面交互引擎**：内置 `256 × 256` 自适应网格切分、单后台独立句柄异步瓦片渲染、视口中心优先队列调度与 **64 MB / 256 块双预算 LRU 缓存**，支持 **Pro GIS 深色 / 工程浅色** 一键切换与双图层卷帘对比（Swipe Split-View）。
-- **40+ 底层自实现定量遥感算子**：不依赖重型黑盒视觉库，手写涵盖基-2 2D-FFT、修正 Gram-Schmidt QR 仿射拟合、流式 DEM 经验 C 地形校正、流式 Gram 矩阵正交全色锐化、Wald 一致性定量评价、四方向滑动窗口 GLCM、Log-Sum-Exp 全协方差 GMM-EM 与秩一降阶留一交叉验证（Rank-1 LOO-CV）等核心算法。
-- **读写分离的 OpenMP 多核加速**：严格遵循 GDAL 线程安全契约，采用“顺序块 `RasterIO` 读入 $\to$ 纯内存无锁归约 OpenMP 并行计算 $\to$ LZW 分块压缩原子写盘”流水线，在 13 代酷睿 i5-13500H 上实现端到端文件级最高 **4.26x** 加速与 **17.85 MPixels/s** 分类吞吐率。
-- **事务级地理数据安全**：全链路只读源保护（`GDAL_OF_READONLY`）、`OutputGuard` RAII 同目录临时文件原子提交（异常或中途取消零半成品残留）、三源缺测掩膜（`NaN` / `NoData` / `GDAL Mask`）一致性传播及 CRS / GeoTransform / RPC 无损继承。
+### v2.0 核心技术亮点
+
+- **C++ ONNX Runtime 无缝重叠滑窗 AI 推理引擎**：内置镜像边界延拓、二维可分离汉宁窗（2D Hann Window）概率羽化消缝及**棋盘格分相无锁并行调度（Checkerboard Color-Phase Parallelism）**，随附四波段多光谱语义分割模型（`landcover_4band_seg.onnx`），同步输出带调色板专题分类图与像素级 Softmax 置信度栅格。
+- **GDAL/OGR 栅格-矢量空间闭环与 300-DPI 出版级制图**：集成 `GDALSieveFilter` 碎斑滤除与 `GDALPolygonize` 拓扑矢量化（导出带平方米/公顷面积与周长属性的 **GeoJSON / Shapefile**），支持主画布实时叠加跨 CRS 矢量图斑轮廓与面积图例卡片，并可一键导出含**双线斑马坐标格网、指北针、动态公制比例尺与专题图例**的 300-DPI 学术出版级地图。
+- **声明式 JSON 自动化流水线与无头批处理**：支持以变量模板（`${input}`、`${step.<id>.output}`）串联多步遥感、AI 分割与矢量化算子，既可在 GUI 可视化编排，也可通过 `--pipeline` / `--batch-dir` 在命令行全自动批处理。
+- **流畅的大幅面异步瓦片与 50+ 底层定量算子**：`256 × 256` 视口中心优先异步瓦片渲染 + **64 MB / 256 块双预算 LRU 缓存**，支持 **Pro GIS 深色 / 工程浅色** 双主题、实时未拉伸像元光谱剖面仪与双图层卷帘对比（Swipe Split-View）；自实现涵盖流式 DEM 经验 C 地形校正、正交 QR 仿射配准、流式 Gram-Schmidt 全色锐化 + 12 项全分辨/Wald 评价、四方向滑动窗口 GLCM、Log-Sum-Exp 全协方差 GMM-EM 及 $O(D^2)$ 秩一降阶留一交叉验证最大似然分类。
 
 ---
 
-## 工作站界面预览
+## 工作站与出版级制图预览
 
-| Pro GIS 深色工作站与实时像元光谱曲线 | 双图层卷帘对比（真彩色 RGB vs 归一化 NDVI 指数） |
+### 300-DPI 出版级遥感 AI 语义分割与矢量专题地图直出 (`CartographicComposer`)
+![300-DPI Publication Cartographic Map](docs/images/cartographic_thematic_map.png)
+
+### 桌面工作站多场景交互画廊
+
+| C++ ONNX 语义分割双图层卷帘对比与面积图例 | OGR GeoJSON 矢量图斑轮廓实时画布叠加（671 图斑） |
 | :---: | :---: |
-| ![Pro GIS Dark Workstation](docs/images/workstation_dark.png) | ![Dual-Layer Swipe Comparison](docs/images/swipe_comparison.png) |
+| ![ONNX AI Segmentation Swipe](docs/images/ai_onnx_segmentation_swipe.png) | ![Live OGR Vector Overlay](docs/images/vector_overlay_workstation.png) |
+| **Pro GIS 深色工作站与实时像元光谱曲线** | **真彩色 RGB vs 归一化 NDVI 植被指数卷帘对比** |
+| ![Pro GIS Dark Workstation](docs/images/workstation_dark.png) | ![NDVI Swipe Comparison](docs/images/swipe_comparison.png) |
 | **1:4 流式 Gram-Schmidt 全色锐化前后卷帘对比** | **工程浅色主题与分层空间参考元数据检索** |
 | ![Gram-Schmidt Pansharpening Swipe](docs/images/fusion_sample.png) | ![Light Theme Metadata Inspector](docs/images/workstation_light.png) |
 
@@ -42,40 +52,42 @@
 
 ## 核心功能矩阵
 
-| 模块领域 | 核心技术特性与已实现算子 |
+| 模块领域 | 核心技术特性与已实现算子（共 7 大领域 52 项） |
 | :--- | :--- |
-| **交互视图与可视化工作站**<br/>`src/gui/` · `src/core/RasterDocument` | • `256×256` 异步瓦片渲染、视口中心优先队列、64 MB / 256 块 LRU 缓存、多尺度旧瓦片无闪烁降级铺底<br/>• **双主题引擎**：Pro GIS 深色遥感主题（低偏色炭黑视口）与工程浅色主题实时切换<br/>• **实时像元光谱曲线（Spectral Profile）**：读取未拉伸原始物理量 DN，支持锁定参考像元曲线实时对比差值 $\Delta$<br/>• **双图层卷帘对比（Swipe Split-View）**：同步仿射屏幕坐标裁剪，矢量抗锯齿可拖拽分割条<br/>• 灰度 / 任意三波段 RGB 合成 / 5 锚点彩虹伪彩色显示（`2%–98%` 抽样分位数自动拉伸）、外部 `.ovr` 金字塔构建 |
-| **多波段统计与光谱指数**<br/>`RasterStatistics` · `RasterArithmetic` | • 逐行流式多波段描述统计：整型频数表单遍直方图 / 浮点双遍 256 级直方图、联合有效协方差阵与 Pearson 相关矩阵<br/>• 双精度波段四则代数（`+`, `-`, `×`, `÷`）与 **归一化差值算子 `NormalizedDiff` $(A-B)/(A+B)$**（内置 NDVI / NDWI / NDBI 一键预设与相对 $10^{-12}$ 零分母保护） |
-| **辐射处理与空频域增强**<br/>`RasterRadiometry` · `RasterEnhancement` | • **传感器线性辐射定标**（$L = \text{gain}\cdot\text{DN} + \text{offset}$）与 **流式 3 行 DEM 经验 C 地形校正**（ENU 地表法向量点积求解 $\cos i$ + 受光在线线性回归）<br/>• 最小最大 / 百分比截断 / 标准差拉伸、**4096 箱（12-bit）CDF 直方图均衡化**、高斯直方图规定化 $\mathcal{N}(127.5, 42.5^2)$<br/>• $3\times 3$ 均值、高斯、拉普拉斯锐化、中值滤波、$1\sim 15$ 阶奇数二维真卷积（缺测邻域动态权重重归一化）<br/>• 自实现基-2 Cooley-Tukey **2D-FFT 居中对数幅度谱** 与 **频域高斯低通滤波** |
-| **几何配准与无人机粗校正**<br/>`RasterGeometry` | • 控制点（GCP）与独立检查点（Check Points）严格分离的双向一阶仿射拟合（坐标标准化 + **修正 Gram-Schmidt QR 分解**）<br/>• `128×128` 分块反向映射重采样：最近邻、双线性、**双三次 Catmull-Rom（$a=-0.5$）** 插值<br/>• **自动配准流水线**：跨投影 CRS 空间参考预对齐 $\to$ Harris 角点 $\to$ 局部 ZNCC 模板匹配 $\to$ 双向一致性校验 $\to$ 仿射 RANSAC 提纯<br/>• **无人机单像共线方程粗正射校正**：POS 解析、WGS84 自动 UTM 分带投影、$R_z(\kappa)R_y(\phi)R_x(\omega)$ 视线平面反投重采样 |
-| **多源全色锐化与定量评价**<br/>`RasterFusion` | • **6 种像素级全色锐化算法**：相关系数自适应加权（Weighted）、Brovey、三角 IHS（支持多波段扩展）、Jacobi-PCA、**流式 Gram 矩阵正交化 Gram-Schmidt（免驻留全图正交分量）**、NNDiffuse 各向异性邻域扩散<br/>• 分位数 CDF 直方图匹配与线性矩分量匹配，`64` 行流式分块融合<br/>• **12 项全分辨率 + Wald 降分辨率定量评价**：信息熵、16 级联合熵、平均梯度（AG）、偏差指数、$CC_{\text{MS}}$、$CC_{\text{PAN}}$、光谱角（SAM）、ERGAS、UIQI，以及 Wald $r\times r$ 块平均退化 RMSE / SAM / ERGAS；支持统一量化口径的多方法横向对比 CSV 导出 |
-| **分割、特征、纹理与变化检测**<br/>`RasterSegmentation` · `RasterFeature`<br/>`RasterTexture` · `RasterChangeDetection` | • **图像分割**：迭代最优阈值、Otsu 最大类间方差、**标记控制优先队列梯度分水岭**（自动低梯度种子抑制过分割）<br/>• **几何特征提取**：可分离高斯结构张量 **Harris 角点检测**（`.corners.csv`）、四方向 NMS 双阈值滞后 **Canny + 标准法线式 Hough 直线检测**（`.lines.csv`）<br/>• **局部二阶纹理**：滑动窗口四方向对称化 **Haralick GLCM**（同步输出 ASM、Contrast、IDM、Entropy 四波段 Float32 GeoTIFF）<br/>• **双时相变化检测**：差值法 / 比值法 / **多波段变化向量分析（CVA）** + Otsu/统计/人工阈值 + 二值形态学开运算 + 8 连通最小图斑过滤 + RGB 高亮叠加 |
-| **统计分类与交叉验证评价**<br/>`RasterClassification` | • **非监督聚类**（确定性最远点初始化 + 规范化类别排序）：**K-Means**、**Ball & Hall 动态分裂/合并 ISODATA**、**全协方差 GMM-EM**（Log-Sum-Exp E 步 + 移位中心无抵消单遍 M 步 + MAP 划分）<br/>• **监督分类**：任意凸/凹多边形射线法（Ray Casting）与矩形 ROI 采样、自适应对角岭正则化 **高斯最大似然分类（MLC）**<br/>• **样本可分离度与快速精度验证**：两两 **Bhattacharyya 距离与 JM 距离矩阵**、**精确秩一降阶留一交叉验证（Rank-1 Downdated LOO-CV）**、混淆矩阵与 OA / PA / UA / Kappa 报告 |
+| **AI 智能语义分割 (v2.0)**<br/>`RasterAiInference` | • 原生集成 **Microsoft ONNX Runtime C++ 1.20**，支持任意 4D NCHW 动态/固定尺寸语义分割模型自动张量内省<br/>• **2D 可分离汉宁窗（Hann Window）重叠滑窗概率融合** + 镜像边界扩边，彻底消除大幅面分块推理拼接缝<br/>• **棋盘格分相无锁多核并行**，输出带 `GDALColorTable` 的分类 GeoTIFF 与可选 Float32 像素级置信度栅格，内置 4 波段地物分割模型 |
+| **OGR 矢量化与出版级制图 (v2.0)**<br/>`RasterVectorize` · `CartographicComposer` | • **`GDALSieveFilter` 碎斑归并 + `GDALPolygonize` 拓扑矢量化**：一键导出标准 **GeoJSON / ESRI Shapefile**，自动计算投影平面或地理椭球平方米/公顷面积（`area_m2`）与周长（`perim_m`）<br/>• **跨 CRS 实时矢量叠加**：自动重投影并逆仿射变换至画布连续像元坐标，支持多边形轮廓描边与右下角半透明专题图例卡片<br/>• **300-DPI 出版级专题制图器**：双线黑白斑马图廓、四边 UTM/经纬度坐标格网刻度、矢量指北针、动态公制比例尺与空间元数据图例卡 |
+| **JSON 声明式批处理流水线 (v2.0)**<br/>`PipelineEngine` | • 声明式 JSON 多算子拓扑编排，支持 `${input}`、`${output_dir}`、`${stem}`、`${prev_output}` 与跨步引用 `${step.<id>.output}`<br/>• 支持 GUI 可视化流水线编辑器及无头 CLI 单文件/整目录批处理（`--pipeline` / `--batch-dir`），记录分步墙钟耗时遥测 |
+| **交互视图与可视化工作站**<br/>`src/gui/` · `RasterDocument` | • `256×256` 异步瓦片渲染、视口中心优先队列替换、64 MB / 256 块 LRU 缓存、多尺度旧瓦片无闪烁降级铺底<br/>• **Pro GIS 深色 / 工程浅色** 双主题实时切换、**实时像元光谱曲线**（支持锁定参考曲线对比 $\Delta$）、**双图层同步卷帘对比** |
+| **多波段统计与光谱指数**<br/>`RasterStatistics` · `RasterArithmetic` | • 流式多波段描述统计：紧凑整型频数表单遍直方图 / 浮点双遍 256 级直方图、联合有效协方差阵与 Pearson 相关矩阵<br/>• 双精度波段四则代数（`+`, `-`, `×`, `÷`）与 **归一化差值算子 `NormalizedDiff` $(A-B)/(A+B)$**（NDVI / NDWI / NDBI 一键预设） |
+| **辐射处理与空频域增强**<br/>`RasterRadiometry` · `RasterEnhancement` | • **传感器线性辐射定标** 与 **流式 3 行 DEM 经验 C 地形校正**（ENU 地表单位法向量点积求解 $\cos i$ + 受光在线线性回归）<br/>• 最小最大 / 百分比截断 / 标准差拉伸、**4096 箱（12-bit）CDF 直方图均衡化**、高斯直方图规定化 $\mathcal{N}(127.5, 42.5^2)$<br/>• $3\times 3$ 均值/高斯/锐化/中值滤波、$1\sim 15$ 阶奇数二维真卷积（缺测邻域动态重归一化）、基-2 **2D-FFT 频谱与频域高斯低通滤波** |
+| **几何配准与无人机粗校正**<br/>`RasterGeometry` | • 控制点（GCP）与独立检查点（Check Points）严格隔离的双向仿射拟合（坐标标准化 + **修正 Gram-Schmidt QR 分解**）<br/>• `128×128` 分块反向映射重采样（最近邻 / 双线性 / **双三次 Catmull-Rom**）、**CRS 预对齐 + Harris + ZNCC + RANSAC 自动配准**、**无人机单像共线方程 UTM 平面粗正射校正** |
+| **多源全色锐化与定量评价**<br/>`RasterFusion` | • **6 种像素级全色锐化**：相关系数自适应加权、Brovey、三角 IHS、Jacobi-PCA、**流式 Gram 矩阵正交化 Gram-Schmidt（常数级中间矩阵内存）**、NNDiffuse 各向异性扩散<br/>• **12 项全分辨率 + Wald 降分辨率定量指标**：信息熵、16 级联合熵、AG、偏差指数、$CC_{\text{MS}}$、$CC_{\text{PAN}}$、SAM、ERGAS、UIQI 及 Wald 退化 RMSE/SAM/ERGAS，支持统一量化口径横向对比 CSV 导出 |
+| **分割、特征、纹理、变化检测与统计分类**<br/>`Segmentation` · `Feature` · `Texture`<br/>`ChangeDetection` · `Classification` | • 迭代阈值、Otsu、**标记控制优先队列梯度分水岭**；**Harris 角点**、**Canny + 标准法线式 Hough 直线**；四方向对称 **Haralick GLCM 二阶纹理**<br/>• 双时相差值 / 比值 / **CVA 变化向量分析** + 形态学开运算 + 8 连通最小图斑过滤<br/>• 确定性最远点 **K-Means**、动态分裂合并 **ISODATA**、Log-Sum-Exp 全协方差 **GMM-EM**、多边形射线法 ROI 自适应岭正则化 **最大似然分类（MLC）**、**Bhattacharyya/JM 可分离度**与 **$O(D^2)$ 秩一降阶留一交叉验证（LOO-CV）** 混淆矩阵 Kappa 评价 |
 
 ---
 
 ## 系统分层架构
 
-OpenRS Studio 通过三层模块化 CMake 静态库将底层栅格 I/O、多核算法算子与 Qt 桌面交互严格解耦，使得 `openrs_tests` 与 `openrs_bench` 无需依赖任何 GUI 窗口即可独立运行。完整设计细节请参阅 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**。
+OpenRS Studio v2.0 采用三层模块化 CMake 静态库设计，底层数据层与算法层零 GUI 控件依赖，详细架构图与并发安全协议请参阅 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**。
 
 ```mermaid
 flowchart LR
     subgraph Core["openrs_core (src/core)"]
-        D["RasterDocument<br/>只读 GDAL RAII / 预览拉伸"]
-        S["RasterStatistics<br/>流式统计 / 协方差矩阵"]
+        D["RasterDocument<br/>只读 GDAL RAII / 调色板与分位数渲染"]
+        S["RasterStatistics<br/>流式统计 / 联合协方差矩阵"]
         A["RasterArithmetic<br/>波段代数 / NormalizedDiff"]
     end
 
-    subgraph Alg["openrs_alg (src/alg + OpenMP)"]
-        R1["Radiometry & Enhancement<br/>定标 / C 校正 / 卷积 / 2D-FFT"]
-        R2["Geometry & Pansharpening<br/>QR 仿射 / 自动配准 / 6 方法融合 + 12 指标"]
-        R3["Vision & Classification<br/>分水岭 / Harris-Hough / GLCM / CVA / GMM / MLC"]
+    subgraph Alg["openrs_alg (src/alg + OpenMP + ONNX + OGR)"]
+        R1["Radiometry · Enhancement · Geometry · Fusion<br/>C 校正 / 2D-FFT / QR 仿射配准 / 6 方法融合 + 12 指标"]
+        R2["Segmentation · Feature · GLCM · CVA · Classification<br/>分水岭 / Harris-Hough / GLCM / GMM-EM / 秩一 LOO-CV MLC"]
+        R3["v2.0 AI · Vectorize · JSON Pipeline<br/>ONNX 2D-Hann 滑窗推理 / OGR Sieve+Polygonize / JSON 批处理"]
     end
 
     subgraph Targets["构建产物 (Executables)"]
-        W["OpenRS-Studio<br/>Qt 6.8 异步瓦片工作站"]
-        T["openrs_tests<br/>7 套合成真值 CTest 回归"]
-        B["openrs_bench<br/>OpenMP 多核吞吐率基准"]
+        W["OpenRS-Studio v2.0<br/>Qt 6.8 工作站 + 300-DPI 制图 + 无头 CLI"]
+        T["openrs_tests<br/>10 套自包含合成真值 CTest 回归"]
+        B["openrs_bench<br/>12 负载 OpenMP + ONNX + OGR 基准"]
     end
 
     Core --> Alg
@@ -87,98 +99,88 @@ flowchart LR
 
 ---
 
-## OpenMP 多核并行性能基准
+## OpenMP 多核与 ONNX / OGR 性能基准 (v2.0)
 
-以下数据由内置基准测试程序 `openrs_bench` 在真实硬件上实测生成：
+以下数据由 `openrs_bench` 在真实硬件上实测生成（完整报告结构见 `build/benchmark_results.md`）：
 
-- **测试平台**：13th Gen Intel(R) Core(TM) i5-13500H（`1` Thread vs `16` Threads）｜Windows 11｜MSVC 19.44 (Visual Studio 2022, C++17, `/O2 /openmp`)｜GDAL 3.13.3｜Qt 6.8.3
-- **测试方法**：每项负载均测量**完整的端到端文件级 GeoTIFF 处理管线**（包含顺序 GDAL `RasterIO` 磁盘读取、纯内存 OpenMP 多核数值计算以及 LZW 分块压缩 GeoTIFF 原子提交落盘），经预热后取多次运行墙钟耗时中位数。
+- **测试平台**：13th Gen Intel(R) Core(TM) i5-13500H（`1` Thread vs `16` Threads）｜Windows 11｜MSVC 19.44 (VS 2022, C++17, `/O2 /openmp`)｜ONNX Runtime 1.20.1｜GDAL/OGR 3.13.3｜Qt 6.8.3
+- **测试方法**：每项均测量**完整端到端文件级处理管线**（顺序 GDAL `RasterIO` 读盘 + 纯内存 OpenMP / ONNX Runtime 多核计算 + LZW 分块压缩 GeoTIFF 或 OGR GeoJSON 原子落盘），预热后取多次运行墙钟耗时中位数。
 
 | 算法工作负载 (Workload) | 测试数据集规格 | 单线程 1T (ms) | 16 线程 16T (ms) | 端到端加速比 (`T1/TN`) | 端到端吞吐率 (MPixels/s) |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| **滑动窗口 GLCM 二阶纹理 (7×7, 32 级)** | `1024×1024×1 -> 4 波段` | 1887.2 | 443.2 | **4.26x** | 2.37 |
-| **全协方差 GMM-EM 聚类 (K=4, 10 轮)** | `1024×1024×1 (Float32)` | 1202.9 | 305.7 | **3.94x** | 3.43 |
-| **K-Means 非监督聚类 (K=6, 15 轮)** | `2048×2048×4 (Float32)` | 2253.5 | 696.0 | **3.24x** | 6.03 |
-| **空域 3×3 中值滤波 (全波段)** | `2048×2048×4 (Float32)` | 3094.3 | 1075.5 | **2.88x** | 3.90 |
-| **PCA 主成分全色锐化融合 (1:4)** | `512×512×4 MS + 2048×2048 Pan` | 3095.2 | 1262.0 | **2.45x** | 3.32 |
-| **Gram-Schmidt 流式正交全色锐化 (1:4)** | `512×512×4 MS + 2048×2048 Pan` | 3301.8 | 1367.4 | **2.41x** | 3.07 |
-| **空域 5×5 二维真卷积 (全波段)** | `2048×2048×4 (Float32)` | 2002.7 | 877.8 | **2.28x** | 4.78 |
-| **高斯最大似然监督分类 (4 类, 4 波段)** | `2048×2048×4 (Float32)` | 465.0 | 235.0 | **1.98x** | **17.85** |
-| **CVA 变化向量分析 (Otsu + 形态学滤波)** | `2× 2048×2048×4 (Float32)` | 874.2 | 510.9 | **1.71x** | 8.21 |
-| **融合质量定量评价 (12 项全分辨+Wald)** | `2048×2048×4 Fused vs MS/Pan` | 1226.9 | 754.8 | **1.63x** | 5.56 |
+| **滑动窗口 GLCM 二阶纹理 (7×7, 32 级)** | `1024×1024×1 -> 4 波段` | 1569.4 | 341.9 | **4.59x** | 3.07 |
+| **全协方差 GMM-EM 聚类 (K=4, 10 轮)** | `1024×1024×1 (Float32)` | 1085.6 | 283.5 | **3.83x** | 3.70 |
+| **K-Means 非监督聚类 (K=6, 15 轮)** | `2048×2048×4 (Float32)` | 1964.1 | 624.9 | **3.14x** | 6.71 |
+| **空域 3×3 中值滤波 (全波段)** | `2048×2048×4 (Float32)` | 2370.8 | 876.5 | **2.70x** | 4.79 |
+| **ONNX 重叠滑窗 AI 语义分割 (Hann 128/32)** | `1024×1024×4 -> 4 类` | 969.9 | 362.9 | **2.67x** | 2.89 |
+| **空域 5×5 二维真卷积 (全波段)** | `2048×2048×4 (Float32)` | 1922.4 | 777.0 | **2.47x** | 5.40 |
+| **Gram-Schmidt 流式正交全色锐化 (1:4)** | `512×512×4 MS + 2048×2048 Pan` | 2627.2 | 1203.2 | **2.18x** | 3.49 |
+| **PCA 主成分全色锐化融合 (1:4)** | `512×512×4 MS + 2048×2048 Pan` | 2318.8 | 1109.9 | **2.09x** | 3.78 |
+| **高斯最大似然监督分类 (4 类, 4 波段)** | `2048×2048×4 (Float32)` | 399.7 | 209.8 | **1.91x** | **19.99** |
+| **CVA 变化向量分析 (Otsu + 形态学滤波)** | `2× 2048×2048×4 (Float32)` | 704.5 | 459.6 | **1.53x** | 9.13 |
+| **融合质量定量评价 (12 项全分辨+Wald)** | `2048×2048×4 Fused vs MS/Pan` | 972.3 | 698.0 | **1.39x** | 6.01 |
+| **OGR Sieve 滤斑 + GeoJSON 矢量化面积量算** | `1024×1024×1 分类图 -> 多边形` | 84.1 | 84.1 | OGR C++ | **12.47** |
 
-> **性能摘要**：在包含完整 GeoTIFF 解码与 LZW 压缩写盘 I/O 开销的端到端测试中，计算密集型算子最高取得 **4.26x** 加速，10 项全流程平均加速 **2.68x**，4 波段最大似然分类端到端吞吐率高达 **17.85 MPixels/s**。
+> **性能摘要**：端到端含磁盘 LZW/GeoJSON 读写下，计算密集型算子最高取得 **4.59x** 多核加速（11 项并行算子平均加速 **2.59x**）；4 波段最大似然分类吞吐率达 **19.99 MPixels/s**，OGR 图斑筛滤矢量化吞吐率达 **12.47 MPixels/s**，C++ ONNX 2D-Hann 重叠滑窗推理吞吐率达 **2.89 MPixels/s**。
 
 ---
 
-## 快速体验与内置示例数据 (`samples/`)
+## 快速开始与内置示例资产 (`samples/`)
 
-仓库随附一套总大小仅 **1.84 MB** 的标准 LZW 压缩 GeoTIFF 遥感示例数据集（详见 **[samples/README.md](samples/README.md)**），克隆构建后无需下载外部大文件即可开箱验证全部功能：
-
-- `samples/multispectral_4band.tif`（`512×512×4`，`UInt16`，`EPSG:32613` UTM 13N）：含水体、植被、道路与城区的 4 波段（蓝/绿/红/近红外）多光谱影像，适合测试真假彩色合成、实时像元光谱曲线、NDVI/NDWI 光谱指数、空频域滤波、分割与监督/非监督分类。
-- `samples/fusion_ms.tif`（`128×128×4`，`2.8 m`）+ `samples/fusion_pan.tif`（`512×512×1`，`0.7 m`）：严格同地理范围配准的 `1:4` 多光谱与全色影像对，用于体验 6 种全色锐化融合、12 项定量指标横向对比与双图层卷帘检视。
-- `samples/change_t1.tif` + `samples/change_t2.tif`（`256×256×4`，`EPSG:32720`）：双时相同名配准地表反射率影像对，用于体验 CVA 变化向量分析、Otsu 自动阈值与最小图斑过滤。
+仓库内置总体积仅 **1.95 MB** 的开箱即用资产包（详见 **[samples/README.md](samples/README.md)**）：
+- **标准 GeoTIFF 遥感影像**：`multispectral_4band.tif`（`512×512×4` UTM 13N 多光谱）、`fusion_ms.tif` + `fusion_pan.tif`（`1:4` 全色锐化影像对）、`change_t1.tif` + `change_t2.tif`（双时相反射率变化检测影像对）。
+- **四波段地物语义分割 ONNX 模型**：`samples/models/landcover_4band_seg.onnx`（Opset 13 动态空间轴，`< 80 KB`，划分水体 / 植被 / 建筑道路 / 裸地干草四类）。
+- **声明式 JSON 自动化流水线模板**：`samples/pipelines/ai_landcover_vectorize.json`（ONNX 语义分割 $\to$ OGR GeoJSON 矢量化与面积统计）及 `samples/pipelines/ndvi_otsu_vectorize.json`（NDVI $\to$ Otsu 植被提取 $\to$ GeoJSON 矢量化）。
 
 ```powershell
-# 1. 一键配置并并行编译 Release 版本（自动探测 VS 2022、Qt6 与 OSGeo4W GDAL）
+# 1. 一键自动配置 Microsoft ONNX Runtime C++ SDK 并并行编译 Release 全目标
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Configuration Release
 
-# 2. 启动深色遥感工作站并默认加载 4 波段多光谱示例与光谱剖面面板
+# 2. 启动深色工作站并加载多光谱示例与实时像元光谱曲线面板
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run.ps1 -Theme dark -Rgb -Spectral -Raster samples/multispectral_4band.tif
 
-# 3. 以双图层卷帘对比模式启动（对比两期影像或融合前后结果）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run.ps1 -Theme dark -Rgb -Raster samples/change_t1.tif -SwipeRaster samples/change_t2.tif
+# 3. 命令行无头执行 JSON 自动化流水线（一键完成 ONNX 语义分割 + 置信度图 + GeoJSON 矢量化面积统计）
+.\build\Release\OpenRS-Studio.exe --pipeline samples/pipelines/ai_landcover_vectorize.json `
+  --input samples/multispectral_4band.tif --output-dir build/v2_output
+
+# 4. 命令行一键叠加 GeoJSON 矢量图斑并导出 300-DPI 出版级专题地图
+.\build\Release\OpenRS-Studio.exe --smoke --rgb --raster samples/multispectral_4band.tif `
+  --overlay-vector build/v2_output/multispectral_4band_ai_landcover.geojson `
+  --export-map build/v2_output/publication_map.png
 ```
 
 ---
 
-## 编译构建、测试与打包指南
+## 编译构建、10 套 `CTest` 回归验证与便携打包
 
 ### 环境依赖
-- **C++ 编译器**：支持 C++17 与 OpenMP 的现代编译器（Windows 推荐 **MSVC 2022 x64**；Linux/macOS 支持 GCC 11+ / Clang 14+）
-- **CMake**：`3.24` 及以上
-- **Qt 6**：`Qt 6.5+`（需 `Qt6::Widgets` 模块，推荐 `Qt 6.8`）
-- **GDAL**：`GDAL 3.4+`（含 `PROJ` 空间参考数据目录）
+- **编译器**：支持 C++17 与 OpenMP（Windows: **Visual Studio 2022 MSVC x64**；Linux/macOS: GCC 11+ / Clang 14+）
+- **CMake**：`3.24+`
+- **Qt 6**：`Qt 6.5+`（`Qt6::Widgets`，已验证 `Qt 6.8.3`）
+- **GDAL / OGR**：`GDAL 3.4+`（含 `PROJ` 数据目录，支持 OSGeo4W / conda-forge / vcpkg）
+- **ONNX Runtime C++ SDK**：`v1.20.1`（由 `scripts/setup_onnxruntime.ps1` 自动按需拉取官方 NuGet 原生包至 `third_party/onnxruntime`，亦可通过 `-DONNXRUNTIME_ROOT=...` 指定外部路径或 `-DOPENRS_ENABLE_ONNXRUNTIME=OFF` 关闭）
 
-### 方式一：使用标准 CMake + OSGeo4W / Conda / vcpkg 构建
+### 标准 CMake 构建与 10/10 `CTest` 自动化测试
 
 ```powershell
-# 示例 A：Windows MSVC + OSGeo4W GDAL + 本地 Qt6 SDK
+# 拉取官方 ONNX Runtime C++ 1.20.1 SDK 并使用标准 CMake 配置构建
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup_onnxruntime.ps1
+
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
   -DCMAKE_PREFIX_PATH="C:/Qt/6.8.3/msvc2022_64" `
   -DGDAL_ROOT="C:/OSGeo4W" `
-  -DOPENRS_ENABLE_OPENMP=ON
+  -DOPENRS_ENABLE_OPENMP=ON `
+  -DOPENRS_ENABLE_ONNXRUNTIME=ON
 
 cmake --build build --config Release --parallel
 
-# 示例 B：使用 CMake Presets 与 vcpkg / conda-forge 工具链
-cmake --preset windows-msvc -DCMAKE_PREFIX_PATH="<your-qt6-and-gdal-prefix>"
-cmake --build --preset windows-release
-```
-
-### 方式二：运行 `CTest` 自动化回归测试与多核性能基准
-
-`openrs_tests` 在临时沙箱中动态合成具有精确解析真值的多波段 GeoTIFF 与 DEM 夹具，**不依赖任何外部数据集**即可在本地或云端 CI 完成 7 大领域算法精度断言：
-
-```powershell
-# 运行全部 7 套 CTest 回归测试（文档/统计、波段代数/NDVI、增强/辐射C校正、几何配准、6方法融合、分割/特征/GLCM/CVA、分类/JM/Kappa）
+# 运行全部 10 套自包含 CTest 回归套件（零外部数据集依赖，耗时 < 2 秒）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run.ps1 -Test
 
-# 或直接使用 CTest 命令
-ctest --test-dir build -C Release --output-on-failure
-
-# 运行 OpenMP 单核 vs 多核基准测试并导出 Markdown 报告
+# 运行 12 负载 OpenMP + ONNX + OGR 性能基准测试
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run.ps1 -Bench -BenchOutput build/benchmark_results.md
 
-# 无头模式（Offscreen）自动化渲染冒烟自检与 1440x900 截图导出
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run.ps1 -Smoke -Theme dark -Rgb -Spectral `
-  -Raster samples/multispectral_4band.tif -Screenshot build/smoke_dark.png
-```
-
-### 方式三：生成独立可分发桌面发行包
-
-```powershell
-# 自动调用 windeployqt 并打包所需 GDAL/PROJ 运行时 DLL 与数据目录至 dist/OpenRS-Studio
+# 生成含 Qt6、GDAL/PROJ、ONNX Runtime、示例模型与流水线的独立免安装发行包 (dist/OpenRS-Studio)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package_release.ps1 -Configuration Release
 ```
 
@@ -188,33 +190,33 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package_release.ps
 
 ```text
 OpenRS-Studio/
-├── CMakeLists.txt                 # 模块化 CMake 构建定义 (openrs_core / openrs_alg / GUI / Tests / Bench)
+├── CMakeLists.txt                 # 模块化 CMake 构建定义 (v2.0.0: core / alg / GUI / Tests / Bench)
 ├── CMakePresets.json              # MSVC 2022 与 Ninja 标准构建预设
 ├── LICENSE                        # MIT 开源许可证
-├── .github/workflows/ci.yml       # GitHub Actions 自动化编译与 CTest 持续集成流水线
+├── .github/workflows/ci.yml       # GitHub Actions 云端自动配置 ONNX/GDAL/Qt6 编译与 10/10 CTest 流水线
 ├── src/
-│   ├── core/                      # [openrs_core] 只读 GDAL 数据层、流式多波段统计、波段代数与光谱指数
-│   ├── alg/                       # [openrs_alg]  9 大定量遥感算法模块 (OpenMP 多核并行加速)
-│   └── gui/                       # [OpenRS-Studio] Qt 6 异步瓦片画布、双主题引擎、光谱曲线、卷帘对比与对话框
+│   ├── core/                      # [openrs_core] 只读 GDAL RAII 数据层、流式统计、波段代数与光谱指数
+│   ├── alg/                       # [openrs_alg]  12 大定量遥感、ONNX AI 推理、OGR 矢量化与 JSON 流水线模块
+│   └── gui/                       # [OpenRS-Studio] 异步瓦片画布、双主题、光谱曲线、卷帘、矢量叠加与 300-DPI 制图器
 ├── tests/
-│   └── openrs_tests.cpp           # 自包含合成栅格 CTest 回归测试套件 (7 大测试域)
+│   └── openrs_tests.cpp           # 自包含合成栅格/ONNX/OGR CTest 回归测试套件 (10 大测试域)
 ├── benchmarks/
-│   └── openrs_bench.cpp           # OpenMP 单线程 vs 多线程吞吐率与加速比基准测试工具
-├── samples/                       # 轻量级标准 GeoTIFF 示例数据集 (< 2 MB) 与体验说明
-├── scripts/                       # build.ps1 / run.ps1 / package_release.ps1 自动化工程脚本
+│   └── openrs_bench.cpp           # 12 负载 OpenMP + ONNX + OGR 多核吞吐率与加速比基准测试工具
+├── samples/                       # 轻量级 GeoTIFF 数据、四波段 ONNX 模型与 JSON 流水线模板 (< 2 MB)
+├── scripts/                       # build.ps1 / run.ps1 / setup_onnxruntime.ps1 / package_release.ps1
 └── docs/
-    ├── ARCHITECTURE.md            # 分层架构、异步瓦片 + LRU 缓存、GDAL RAII 数据安全与 OpenMP 设计文档
-    ├── ALGORITHMS.md              # 全库 47 项遥感算法数学公式、数值稳定性与工程边界参考手册
-    └── images/                    # 工作站实机渲染截图集
+    ├── ARCHITECTURE.md            # v2.0 分层架构、异步瓦片 LRU、ONNX 棋盘格滑窗、OGR 制图与数据安全文档
+    ├── ALGORITHMS.md              # 全库 7 大领域 52 项遥感/AI/GIS 算子数学公式与工程参考手册
+    └── images/                    # 工作站与 300-DPI 出版级专题制图实机渲染截图集
 ```
 
 ---
 
 ## 技术文档导航
 
-- **[系统架构设计 (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)**：深入了解 `RasterCanvas` 异步瓦片调度状态机、`64 MB / 256 块` 双预算 LRU 淘汰策略、`OutputGuard` 事务级原子提交、三源缺测像元传播规则及 OpenMP 无锁归约设计。
-- **[遥感算法数学与工程参考 (`docs/ALGORITHMS.md`)](docs/ALGORITHMS.md)**：查阅全库 6 大领域全部算子的完整数学推导、矩阵正则化策略与定量评价指标公式。
-- **[示例数据集手册 (`samples/README.md`)](samples/README.md)**：查看内置多光谱、全色锐化与双时相变化检测标准 GeoTIFF 数据的波段波长与空间参考说明。
+- **[系统架构设计 (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)**：深入了解 `RasterCanvas` 异步瓦片与预投影矢量叠加、`64 MB / 256 块` LRU 缓存、ONNX 棋盘格无锁重叠滑窗推理、`CartographicComposer` 300-DPI 制图管线与 `OutputGuard` 事务级原子提交。
+- **[算法数学与工程参考 (`docs/ALGORITHMS.md`)](docs/ALGORITHMS.md)**：查阅全库 7 大领域 52 项算子（含 2D Hann 滑窗融合公式、流式 Gram-Schmidt 正交化、秩一降阶 LOO-CV 与椭球面积换算）的完整数学推导。
+- **[示例数据集、模型与流水线手册 (`samples/README.md`)](samples/README.md)**：查看内置多光谱栅格、四波段 ONNX 语义分割模型张量签名及 JSON 批处理模板说明。
 
 ---
 
