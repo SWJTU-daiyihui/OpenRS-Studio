@@ -1,0 +1,46 @@
+{
+  "name": "AI Four-Class Land-Cover Semantic Segmentation & OGR Vectorization",
+  "description": "Executes C++ ONNX Runtime overlap-tile Hann-blended 4-band multispectral semantic segmentation followed by GDAL/OGR sieve filtering and GeoJSON polygon vectorization with planar square-meter area statistics.",
+  "steps": [
+    {
+      "id": "ai_seg",
+      "op": "onnx_segmentation",
+      "input": "${input}",
+      "output": "${output_dir}/${stem}_ai_landcover.tif",
+      "params": {
+        "model": "${project_dir}/samples/models/landcover_4band_seg.onnx",
+        "bands": [1, 2, 3, 4],
+        "tile_size": 128,
+        "overlap": 32,
+        "hann_blending": true,
+        "normalization": "minmax_01",
+        "class_names": [
+          "Water",
+          "Vegetation",
+          "Urban & Roads",
+          "Bare Soil & Dry Land"
+        ],
+        "confidence_output": "${output_dir}/${stem}_ai_confidence.tif"
+      }
+    },
+    {
+      "id": "polygonize",
+      "op": "vectorize",
+      "input": "${step.ai_seg.output}",
+      "output": "${output_dir}/${stem}_ai_landcover.geojson",
+      "params": {
+        "band": 1,
+        "eight_connected": true,
+        "min_patch_pixels": 8,
+        "exclude_zero": true,
+        "format": "GeoJSON",
+        "class_names": [
+          "Water",
+          "Vegetation",
+          "Urban & Roads",
+          "Bare Soil & Dry Land"
+        ]
+      }
+    }
+  ]
+}

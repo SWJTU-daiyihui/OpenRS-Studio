@@ -1,0 +1,44 @@
+{
+  "name": "NDVI Spectral Index, Otsu Vegetation Mask & OGR Vectorization",
+  "description": "Computes normalized difference vegetation index (NDVI) from NIR (B4) and Red (B3), segments high-vigor vegetation via Otsu thresholding, and polygonizes contiguous canopy patches into GeoJSON with planar area metrics.",
+  "steps": [
+    {
+      "id": "ndvi",
+      "op": "band_math",
+      "input": "${input}",
+      "output": "${output_dir}/${stem}_ndvi.tif",
+      "params": {
+        "operator": "normalized_diff",
+        "left_band": 4,
+        "right_band": 3
+      }
+    },
+    {
+      "id": "veg_mask",
+      "op": "otsu_threshold",
+      "input": "${step.ndvi.output}",
+      "output": "${output_dir}/${stem}_vegetation_mask.tif",
+      "params": {
+        "mode": "otsu",
+        "band": 1,
+        "bins": 256
+      }
+    },
+    {
+      "id": "veg_vectors",
+      "op": "vectorize",
+      "input": "${step.veg_mask.output}",
+      "output": "${output_dir}/${stem}_vegetation_polygons.geojson",
+      "params": {
+        "band": 1,
+        "eight_connected": true,
+        "min_patch_pixels": 6,
+        "exclude_zero": true,
+        "format": "GeoJSON",
+        "class_names": {
+          "255": "Vegetation"
+        }
+      }
+    }
+  ]
+}

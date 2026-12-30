@@ -1,3 +1,5 @@
+#include "PipelineEngine.h"
+#include "RasterAiInference.h"
 #include "RasterArithmetic.h"
 #include "RasterChangeDetection.h"
 #include "RasterClassification.h"
@@ -10,8 +12,11 @@
 #include "RasterSegmentation.h"
 #include "RasterStatistics.h"
 #include "RasterTexture.h"
+#include "RasterVectorize.h"
 
 #include <QApplication>
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QMap>
@@ -1254,6 +1259,430 @@ std::string testClassificationAndMetrics() {
            std::to_string(evalRep.kappa) + ") verified";
 }
 
+// ============================================================================
+// 8. ONNX Runtime Overlap-Tile Hann-Blended Semantic Segmentation Engine
+// ============================================================================
+void writeSyntheticOnnx4BandModel(const QString& modelPath) {
+    // Verified 301-byte ONNX Opset 13 (IR v8) 4-band -> 4-class dynamic-axis [batch, 4, height, width]
+    // 1x1 Conv graph where logit[c] = +8 * input[c] - 2 * sum_{j != c} input[j].
+    static constexpr std::array<std::uint8_t, 301> kOnnxBytes{{
+        0x08, 0x08, 0x12, 0x0C, 0x4F, 0x70, 0x65, 0x6E, 0x52, 0x53, 0x2D, 0x54, 0x65, 0x73, 0x74, 0x73,
+        0x3A, 0x94, 0x02, 0x0A, 0x32, 0x0A, 0x05, 0x69, 0x6E, 0x70, 0x75, 0x74, 0x0A, 0x01, 0x57, 0x0A,
+        0x01, 0x42, 0x12, 0x06, 0x6C, 0x6F, 0x67, 0x69, 0x74, 0x73, 0x22, 0x04, 0x43, 0x6F, 0x6E, 0x76,
+        0x2A, 0x15, 0x0A, 0x0C, 0x6B, 0x65, 0x72, 0x6E, 0x65, 0x6C, 0x5F, 0x73, 0x68, 0x61, 0x70, 0x65,
+        0x40, 0x01, 0x40, 0x01, 0xA0, 0x01, 0x07, 0x12, 0x0F, 0x54, 0x69, 0x6E, 0x79, 0x34, 0x42, 0x61,
+        0x6E, 0x64, 0x31, 0x78, 0x31, 0x53, 0x65, 0x67, 0x2A, 0x4F, 0x08, 0x04, 0x08, 0x04, 0x08, 0x01,
+        0x08, 0x01, 0x10, 0x01, 0x22, 0x40, 0x00, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00,
+        0x00, 0xC0, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x41, 0x00, 0x00,
+        0x00, 0xC0, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00,
+        0x00, 0x41, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00,
+        0x00, 0xC0, 0x00, 0x00, 0x00, 0x41, 0x42, 0x01, 0x57, 0x2A, 0x19, 0x08, 0x04, 0x10, 0x01, 0x22,
+        0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x42, 0x01, 0x42, 0x5A, 0x2F, 0x0A, 0x05, 0x69, 0x6E, 0x70, 0x75, 0x74, 0x12, 0x26, 0x0A,
+        0x24, 0x08, 0x01, 0x12, 0x20, 0x0A, 0x07, 0x12, 0x05, 0x62, 0x61, 0x74, 0x63, 0x68, 0x0A, 0x02,
+        0x08, 0x04, 0x0A, 0x08, 0x12, 0x06, 0x68, 0x65, 0x69, 0x67, 0x68, 0x74, 0x0A, 0x07, 0x12, 0x05,
+        0x77, 0x69, 0x64, 0x74, 0x68, 0x62, 0x30, 0x0A, 0x06, 0x6C, 0x6F, 0x67, 0x69, 0x74, 0x73, 0x12,
+        0x26, 0x0A, 0x24, 0x08, 0x01, 0x12, 0x20, 0x0A, 0x07, 0x12, 0x05, 0x62, 0x61, 0x74, 0x63, 0x68,
+        0x0A, 0x02, 0x08, 0x04, 0x0A, 0x08, 0x12, 0x06, 0x68, 0x65, 0x69, 0x67, 0x68, 0x74, 0x0A, 0x07,
+        0x12, 0x05, 0x77, 0x69, 0x64, 0x74, 0x68, 0x42, 0x04, 0x0A, 0x00, 0x10, 0x0D
+    }};
+    QFile file(modelPath);
+    check(file.open(QIODevice::WriteOnly), "Failed to open temporary ONNX file for writing");
+    const qint64 written = file.write(reinterpret_cast<const char*>(kOnnxBytes.data()),
+                                      static_cast<qint64>(kOnnxBytes.size()));
+    file.close();
+    check(written == static_cast<qint64>(kOnnxBytes.size()), "Incomplete ONNX fixture write");
+}
+
+std::string testOnnxOverlapTileInference() {
+#ifndef OPENRS_HAS_ONNXRUNTIME
+    check(!onnxRuntimeAvailable(), "onnxRuntimeAvailable() should be false when disabled");
+    return "ONNX Runtime disabled at compile time (fallback guard verified)";
+#else
+    check(onnxRuntimeAvailable(), "Expected onnxRuntimeAvailable() == true");
+    check(!onnxRuntimeVersionString().isEmpty() && onnxRuntimeVersionString() != "Unavailable",
+          "Expected valid ONNX Runtime version string");
+
+    QTemporaryDir tempDir;
+    check(tempDir.isValid(), "Failed to create temporary directory");
+
+    const QString modelPath = tempDir.filePath("synthetic_4band_seg.onnx");
+    writeSyntheticOnnx4BandModel(modelPath);
+
+    QString error;
+    OnnxModelInfo info;
+    check(inspectOnnxModel(modelPath, &info, &error),
+          "inspectOnnxModel failed: " + error.toStdString());
+    check(info.expectedChannels == 4 && info.numClasses == 4,
+          "Expected 4 input channels and 4 output classes");
+    check(info.dynamicSpatialAxes, "Expected dynamic H/W spatial axes");
+
+    // Also inspect bundled production 4-band model when running from repo root
+    const QString bundledModel = QStringLiteral("samples/models/landcover_4band_seg.onnx");
+    if (QFileInfo::exists(bundledModel)) {
+        OnnxModelInfo bundledInfo;
+        check(inspectOnnxModel(bundledModel, &bundledInfo, &error),
+              "Bundled landcover_4band_seg.onnx inspection failed: " + error.toStdString());
+        check(bundledInfo.expectedChannels == 4 && bundledInfo.numClasses == 4 &&
+                  bundledInfo.dynamicSpatialAxes,
+              "Bundled landcover_4band_seg.onnx metadata mismatch");
+    }
+
+    // Create 160x160 4-band raster with 4 quadrants crossing 64x64 / overlap-16 tile boundaries
+    const int w = 160;
+    const int h = 160;
+    const double noData = -9999.0;
+    const std::array<double, 6> gt{481600.0, 2.8, 0.0, 4428900.0, 0.0, -2.8};
+    const QString rasterPath = tempDir.filePath("onnx_input_160.tif");
+
+    std::vector<std::vector<double>> bands(4, std::vector<double>(w * h, 100.0));
+    std::vector<int> expectedClass(w * h, 0);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const int q = (y >= h / 2 ? 2 : 0) + (x >= w / 2 ? 1 : 0);  // 0..3
+            const int idx = y * w + x;
+            for (int c = 0; c < 4; ++c) {
+                bands[c][idx] = (c == q) ? 900.0 : 120.0;
+            }
+            expectedClass[idx] = q + 1;  // 1..4
+        }
+    }
+    // Inject explicit NoData at pixel (0, 0)
+    for (int c = 0; c < 4; ++c) {
+        bands[c][0] = noData;
+    }
+    expectedClass[0] = 0;
+
+    {
+        auto ds = createGeoTiff(rasterPath, w, h, 4, GDT_Float32, 32613, gt, true, noData);
+        for (int c = 0; c < 4; ++c) {
+            writeBandDoubles(ds.get(), c + 1, bands[c]);
+        }
+    }
+
+    // Run A: 64x64 sliding tiles with 16-px overlap and 2D Hann window blending + confidence output
+    OnnxSegmentationOptions tiledOpt;
+    tiledOpt.modelPath = modelPath;
+    tiledOpt.bandIndices = {1, 2, 3, 4};
+    tiledOpt.tileSize = 64;
+    tiledOpt.overlap = 16;
+    tiledOpt.useHannBlending = true;
+    tiledOpt.normalization = OnnxNormalizationMode::Scale01FromMinMax;
+    tiledOpt.classNames = {QStringLiteral("Water"), QStringLiteral("Vegetation"),
+                           QStringLiteral("Urban"), QStringLiteral("BareSoil")};
+    tiledOpt.confidenceOutputPath = tempDir.filePath("onnx_confidence.tif");
+
+    const QString tiledOut = tempDir.filePath("onnx_tiled_classes.tif");
+    OnnxSegmentationReport tiledRep;
+    check(runOnnxSemanticSegmentation(rasterPath, tiledOut, tiledOpt, &tiledRep, &error),
+          "Tiled ONNX segmentation failed: " + error.toStdString());
+    check(tiledRep.tilesProcessed >= 9, "Expected multiple overlapping tiles for 160x160 @ 64/16");
+    check(tiledRep.validPixels == w * h - 1 && tiledRep.invalidPixels == 1,
+          "ONNX valid/invalid pixel count mismatch");
+    check(tiledRep.classes.size() == 4, "Expected 4 class summary entries");
+    check(tiledRep.meanConfidence > 0.85 && tiledRep.meanConfidence <= 1.0,
+          "Expected high softmax confidence in (0.85, 1.0]");
+
+    // Run B: single full-frame 160x160 tile (zero internal seams) to verify zero-seam invariance
+    OnnxSegmentationOptions fullOpt = tiledOpt;
+    fullOpt.tileSize = 160;
+    fullOpt.overlap = 0;
+    fullOpt.useHannBlending = false;
+    fullOpt.confidenceOutputPath.clear();
+    const QString fullOut = tempDir.filePath("onnx_full_classes.tif");
+    OnnxSegmentationReport fullRep;
+    check(runOnnxSemanticSegmentation(rasterPath, fullOut, fullOpt, &fullRep, &error),
+          "Full-frame ONNX segmentation failed: " + error.toStdString());
+
+    const auto tiledLabels = readBandDoubles(tiledOut, 1);
+    const auto fullLabels = readBandDoubles(fullOut, 1);
+    const auto confVals = readBandDoubles(tiledOpt.confidenceOutputPath, 1);
+
+    check(std::isnan(confVals[0]), "NoData pixel must be NaN in confidence raster");
+    for (int i = 0; i < w * h; ++i) {
+        const int clsA = static_cast<int>(std::lround(tiledLabels[i]));
+        const int clsB = static_cast<int>(std::lround(fullLabels[i]));
+        check(clsA == expectedClass[i], "Predicted ONNX class mismatch");
+        check(clsA == clsB, "Zero-seam invariance violated between overlap-tile and full-frame");
+        if (i > 0) {
+            check(std::isfinite(confVals[i]) && confVals[i] >= 0.85 && confVals[i] <= 1.00001,
+                  "Confidence pixel out of [0.85, 1.0] bounds");
+        }
+    }
+
+    // Verify embedded GDAL color table on thematic output
+    {
+        UniqueDataset outDs(static_cast<GDALDataset*>(
+            GDALOpenEx(tiledOut.toUtf8().constData(), GDAL_OF_RASTER | GDAL_OF_READONLY,
+                       nullptr, nullptr, nullptr)));
+        check(outDs != nullptr && outDs->GetRasterBand(1)->GetColorTable() != nullptr,
+              "ONNX thematic GeoTIFF must embed a GDALColorTable");
+    }
+
+    return "ONNX Runtime (" + onnxRuntimeVersionString().toStdString() +
+           ") inspect, 2D Hann overlap-tile zero-seam invariance & confidence [0,1] verified";
+#endif
+}
+
+// ============================================================================
+// 9. GDAL/OGR Thematic Polygonization (GeoJSON & Shapefile) & Vector Overlay
+// ============================================================================
+std::string testOgrPolygonizeAndOverlay() {
+    QTemporaryDir tempDir;
+    check(tempDir.isValid(), "Failed to create temporary directory");
+
+    // 80x80 thematic raster at 10m GSD => 1 pixel = 100.0 m^2 planar area
+    const int w = 80;
+    const int h = 80;
+    const std::array<double, 6> gt{500000.0, 10.0, 0.0, 4400000.0, 0.0, -10.0};
+    const QString thematicPath = tempDir.filePath("thematic_classes.tif");
+
+    std::vector<double> raster(w * h, 0.0);
+    // Class 1 (Water): [8..27, 8..27] -> 20x20 = 400 px -> 40,000 m^2, perimeter = 800 m
+    for (int y = 8; y < 28; ++y) {
+        for (int x = 8; x < 28; ++x) {
+            raster[y * w + x] = 1.0;
+        }
+    }
+    // Class 2 (Vegetation): [36..65, 12..27] -> 30x16 = 480 px -> 48,000 m^2
+    for (int y = 12; y < 28; ++y) {
+        for (int x = 36; x < 66; ++x) {
+            raster[y * w + x] = 2.0;
+        }
+    }
+    // Class 3 (Urban): [20..43, 44..63] -> 24x20 = 480 px -> 48,000 m^2
+    for (int y = 44; y < 64; ++y) {
+        for (int x = 20; x < 44; ++x) {
+            raster[y * w + x] = 3.0;
+        }
+    }
+    // Inject isolated 2-pixel salt speckle (< minPatchPixels=6) surrounded by background 0
+    raster[72 * w + 72] = 3.0;
+    raster[72 * w + 73] = 3.0;
+
+    {
+        auto ds = createGeoTiff(thematicPath, w, h, 1, GDT_Byte, 32613, gt, true, 0.0);
+        writeBandDoubles(ds.get(), 1, raster);
+    }
+
+    VectorizeOptions vecOpt;
+    vecOpt.bandIndex = 1;
+    vecOpt.eightConnected = true;
+    vecOpt.minPatchPixels = 6;
+    vecOpt.excludeZeroAndNoData = true;
+    vecOpt.orderedClassNames = {QStringLiteral("Water"),
+                                QStringLiteral("Vegetation"),
+                                QStringLiteral("Urban")};
+
+    QString error;
+    const QString geojsonPath = tempDir.filePath("polygons.geojson");
+    VectorizeReport gjRep;
+    check(vectorizeThematicRaster(thematicPath, geojsonPath, vecOpt, &gjRep, &error),
+          "GeoJSON vectorizeThematicRaster failed: " + error.toStdString());
+    check(QFileInfo::exists(geojsonPath), "GeoJSON file not created");
+    check(gjRep.totalPolygons == 3,
+          "Expected 3 sieved polygons (got " + std::to_string(gjRep.totalPolygons) + ")");
+    check(gjRep.classes.size() == 3, "Expected 3 class summaries in VectorizeReport");
+    checkNear(gjRep.totalAreaM2, 136000.0, 1.0, "Total planar polygon area m^2 conservation");
+
+    for (const auto& cls : gjRep.classes) {
+        if (cls.classId == 1) {
+            check(cls.className == QStringLiteral("Water"), "Class 1 name mismatch");
+            checkNear(cls.areaM2, 40000.0, 0.5, "Class 1 planar area m^2");
+            checkNear(cls.perimeterM, 800.0, 0.5, "Class 1 planar perimeter m");
+        }
+    }
+
+    // Export to ESRI Shapefile and verify parity
+    const QString shpPath = tempDir.filePath("polygons.shp");
+    VectorizeReport shpRep;
+    check(vectorizeThematicRaster(thematicPath, shpPath, vecOpt, &shpRep, &error),
+          "Shapefile vectorizeThematicRaster failed: " + error.toStdString());
+    check(QFileInfo::exists(shpPath) && QFileInfo::exists(tempDir.filePath("polygons.dbf")),
+          "ESRI Shapefile components missing");
+    check(shpRep.totalPolygons == 3, "Shapefile polygon count mismatch");
+    checkNear(shpRep.totalAreaM2, 136000.0, 1.0, "Shapefile total area m^2 conservation");
+
+    // Round-trip readVectorOverlay back into reference raster pixel coordinates
+    std::vector<VectorOverlayFeature> features;
+    check(readVectorOverlay(geojsonPath, thematicPath, &features, &error),
+          "readVectorOverlay failed: " + error.toStdString());
+    check(features.size() == 3, "Expected 3 overlay features");
+
+    bool foundWaterRing = false;
+    for (const auto& feat : features) {
+        if (feat.classId == 1) {
+            check(!feat.exteriorRing.isEmpty(), "Exterior ring should not be empty");
+            double minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+            for (const QPointF& pt : feat.exteriorRing) {
+                minX = std::min(minX, pt.x());
+                maxX = std::max(maxX, pt.x());
+                minY = std::min(minY, pt.y());
+                maxY = std::max(maxY, pt.y());
+            }
+            checkNear(minX, 8.0, 1e-4, "Overlay Class 1 pixel minX");
+            checkNear(maxX, 28.0, 1e-4, "Overlay Class 1 pixel maxX");
+            checkNear(minY, 8.0, 1e-4, "Overlay Class 1 pixel minY");
+            checkNear(maxY, 28.0, 1e-4, "Overlay Class 1 pixel maxY");
+            foundWaterRing = true;
+        }
+    }
+    check(foundWaterRing, "Class 1 Water polygon missing in readVectorOverlay");
+
+    return "OGR Sieve+Polygonize (GeoJSON & Shapefile), exact m^2 area & pixel overlay round-trip verified";
+}
+
+// ============================================================================
+// 10. Declarative JSON Geospatial Pipeline & Batch Directory Engine
+// ============================================================================
+std::string testJsonPipelineAndBatchEngine() {
+    QTemporaryDir tempDir;
+    check(tempDir.isValid(), "Failed to create temporary directory");
+
+    const QStringList supportedOps = supportedPipelineOperations();
+    check(supportedOps.contains("band_math") &&
+              supportedOps.contains("otsu_threshold") &&
+              supportedOps.contains("vectorize"),
+          "supportedPipelineOperations() missing required core ops");
+
+    // Verify invalid op rejection
+    QString badName;
+    int badCount = 0;
+    QString error;
+    const QString invalidJson = QStringLiteral(
+        R"({"name":"Invalid","steps":[{"id":"s1","op":"non_existent_op","input":"${input}","output":"${output_dir}/x.tif"}]})");
+    check(!validateJsonPipeline(invalidJson, &badName, &badCount, &error),
+          "validateJsonPipeline must reject unknown operation");
+
+    // Write declarative 3-step NDVI -> Otsu -> GeoJSON Vectorize pipeline file
+    const QString pipelinePath = tempDir.filePath("ndvi_otsu_vec.json");
+    const QByteArray pipelineJson = R"({
+  "name": "Automated NDVI Canopy Extraction & Vectorization",
+  "description": "Computes NDVI, extracts vegetation mask via Otsu, and polygonizes to GeoJSON.",
+  "steps": [
+    {
+      "id": "ndvi",
+      "op": "band_math",
+      "input": "${input}",
+      "output": "${output_dir}/${stem}_ndvi.tif",
+      "params": {
+        "operator": "normalized_diff",
+        "left_band": 4,
+        "right_band": 3
+      }
+    },
+    {
+      "id": "mask",
+      "op": "otsu_threshold",
+      "input": "${step.ndvi.output}",
+      "output": "${output_dir}/${stem}_veg_mask.tif",
+      "params": {
+        "mode": "otsu",
+        "band": 1,
+        "bins": 256
+      }
+    },
+    {
+      "id": "vec",
+      "op": "vectorize",
+      "input": "${step.mask.output}",
+      "output": "${output_dir}/${stem}_veg_polygons.geojson",
+      "params": {
+        "band": 1,
+        "eight_connected": true,
+        "min_patch_pixels": 6,
+        "exclude_zero": true,
+        "format": "GeoJSON",
+        "class_names": { "255": "Vegetation" }
+      }
+    }
+  ]
+})";
+    {
+        QFile pf(pipelinePath);
+        check(pf.open(QIODevice::WriteOnly) && pf.write(pipelineJson) == pipelineJson.size(),
+              "Failed to write test pipeline JSON");
+    }
+
+    QString validName;
+    int validSteps = 0;
+    check(validateJsonPipeline(pipelinePath, &validName, &validSteps, &error),
+          "validateJsonPipeline failed: " + error.toStdString());
+    check(validSteps == 3, "Expected 3 validated pipeline steps");
+
+    // Helper to synthesize a 64x64 4-band scene (10m GSD) with a crisp vegetation parcel of side `boxSide`
+    const std::array<double, 6> gt{500000.0, 10.0, 0.0, 4400000.0, 0.0, -10.0};
+    auto createVegScene = [&](const QString& path, int boxSide) {
+        const int w = 64;
+        const int h = 64;
+        std::vector<double> b1(w * h, 120.0), b2(w * h, 130.0), b3(w * h, 180.0), b4(w * h, 90.0);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const double jitter = static_cast<double>((x * 3 + y * 5) % 9);
+                const int idx = y * w + x;
+                if (x >= 16 && x < 16 + boxSide && y >= 16 && y < 16 + boxSide) {
+                    b3[idx] = 65.0 + jitter;
+                    b4[idx] = 410.0 + jitter;  // High positive NDVI (~ +0.72)
+                } else {
+                    b3[idx] = 185.0 + jitter;
+                    b4[idx] = 95.0 + jitter;   // Negative NDVI (~ -0.32)
+                }
+            }
+        }
+        auto ds = createGeoTiff(path, w, h, 4, GDT_Float32, 32613, gt);
+        writeBandDoubles(ds.get(), 1, b1);
+        writeBandDoubles(ds.get(), 2, b2);
+        writeBandDoubles(ds.get(), 3, b3);
+        writeBandDoubles(ds.get(), 4, b4);
+    };
+
+    // 10.1 Single-file multi-step pipeline execution
+    const QString singleIn = tempDir.filePath("tile_single.tif");
+    const QString singleOutDir = tempDir.filePath("single_out");
+    createVegScene(singleIn, 24);  // 24x24 = 576 px => 57,600 m^2
+
+    PipelineRunContext ctx;
+    ctx.inputPath = singleIn;
+    ctx.outputDirectory = singleOutDir;
+    ctx.workingDirectory = QDir::currentPath();
+    ctx.overwriteExisting = true;
+
+    PipelineRunReport singleRep;
+    check(runJsonPipeline(pipelinePath, ctx, &singleRep, &error),
+          "runJsonPipeline failed: " + error.toStdString());
+    check(singleRep.steps.size() == 3, "Expected 3 executed step results");
+    for (const auto& st : singleRep.steps) {
+        check(QFileInfo::exists(st.outputPath),
+              "Step output missing: " + st.outputPath.toStdString());
+    }
+
+    std::vector<VectorOverlayFeature> singlePolys;
+    check(readVectorOverlay(singleRep.finalOutputPath, singleIn, &singlePolys, &error),
+          "readVectorOverlay on pipeline GeoJSON failed: " + error.toStdString());
+    check(singlePolys.size() == 1, "Expected 1 extracted vegetation canopy polygon");
+    checkNear(singlePolys[0].areaM2, 57600.0, 1.0, "Pipeline polygon area m^2");
+
+    // 10.2 Batch directory pipeline execution across 3 scenes
+    const QString batchInDir = tempDir.filePath("batch_in");
+    const QString batchOutDir = tempDir.filePath("batch_out");
+    check(QDir().mkpath(batchInDir), "Failed to create batch_in directory");
+    createVegScene(QDir(batchInDir).filePath("scene_01.tif"), 16);
+    createVegScene(QDir(batchInDir).filePath("scene_02.tif"), 20);
+    createVegScene(QDir(batchInDir).filePath("scene_03.tif"), 28);
+
+    BatchPipelineReport batchRep;
+    check(runBatchJsonPipeline(pipelinePath, batchInDir, batchOutDir, &batchRep, &error),
+          "runBatchJsonPipeline failed: " + error.toStdString());
+    check(batchRep.totalFiles == 3 && batchRep.succeededFiles == 3 && batchRep.failedFiles == 0,
+          "Batch pipeline file counts mismatch");
+    check(QFileInfo::exists(QDir(batchOutDir).filePath("scene_01_veg_polygons.geojson")) &&
+              QFileInfo::exists(QDir(batchOutDir).filePath("scene_02_veg_polygons.geojson")) &&
+              QFileInfo::exists(QDir(batchOutDir).filePath("scene_03_veg_polygons.geojson")),
+          "Batch GeoJSON outputs missing");
+
+    return "Declarative 3-step JSON DAG (NDVI->Otsu->GeoJSON) & 3-scene batch folder engine verified";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1278,6 +1707,9 @@ int main(int argc, char** argv) {
         {"testImageFusion", testImageFusion},
         {"testSegmentationFeatureTextureChange", testSegmentationFeatureTextureChange},
         {"testClassificationAndMetrics", testClassificationAndMetrics},
+        {"testOnnxOverlapTileInference", testOnnxOverlapTileInference},
+        {"testOgrPolygonizeAndOverlay", testOgrPolygonizeAndOverlay},
+        {"testJsonPipelineAndBatchEngine", testJsonPipelineAndBatchEngine},
     };
 
     std::cout << "====================================================================\n";
