@@ -8,11 +8,19 @@
     [switch]$Rgb,
     [switch]$Metadata,
     [switch]$Spectral,
+    [switch]$Legend,
     [ValidateSet('', 'dark', 'light')]
     [string]$Theme = '',
     [string]$Raster = '',
     [string]$SwipeRaster = '',
     [string]$SwipeRatio = '',
+    [string]$OverlayVector = '',
+    [string]$ExportMap = '',
+    [string]$MapTitle = '',
+    [string]$Pipeline = '',
+    [string]$InputRaster = '',
+    [string]$BatchDir = '',
+    [string]$OutputDir = '',
     [string]$Screenshot = '',
     [string]$QtRoot = '',
     [string]$GdalRoot = '',
@@ -25,6 +33,7 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $workspaceRoot = Split-Path -Parent $projectRoot
 $buildDir = Join-Path $projectRoot 'build'
+$ortBin = Join-Path $projectRoot 'third_party\onnxruntime\bin'
 
 if (-not $QtRoot) {
     $siblingQt = Join-Path $workspaceRoot '06_环境配置\Qt\6.8.3\msvc2022_64'
@@ -59,6 +68,9 @@ foreach ($varName in $managedVars) {
 
 try {
     $pathPrefix = @()
+    if (Test-Path $ortBin) {
+        $pathPrefix += $ortBin
+    }
     if ($QtRoot -and (Test-Path (Join-Path $QtRoot 'bin'))) {
         $pathPrefix += (Join-Path $QtRoot 'bin')
         $env:QT_PLUGIN_PATH = Join-Path $QtRoot 'plugins'
@@ -85,6 +97,11 @@ try {
 
     if ($Test) {
         $env:QT_QPA_PLATFORM = 'offscreen'
+        $validationTemp = Join-Path $buildDir 'validation-tmp'
+        New-Item -ItemType Directory -Force -Path $validationTemp | Out-Null
+        $env:TEMP = $validationTemp
+        $env:TMP = $validationTemp
+
         $ctest = $null
         $ctestCmd = Get-Command ctest.exe -ErrorAction SilentlyContinue
         if ($ctestCmd) { $ctest = $ctestCmd.Source }
@@ -111,6 +128,11 @@ try {
 
     if ($Bench) {
         $env:QT_QPA_PLATFORM = 'offscreen'
+        $validationTemp = Join-Path $buildDir 'validation-tmp'
+        New-Item -ItemType Directory -Force -Path $validationTemp | Out-Null
+        $env:TEMP = $validationTemp
+        $env:TMP = $validationTemp
+
         $benchExe = Resolve-BuildBinary 'openrs_bench.exe'
         $benchArgs = @()
         if ($BenchOutput) {
@@ -134,13 +156,30 @@ try {
     if ($Raster) { $launchArgs += @('--raster', $Raster) }
     if ($SwipeRaster) { $launchArgs += @('--swipe-raster', $SwipeRaster) }
     if ($SwipeRatio) { $launchArgs += @('--swipe-ratio', $SwipeRatio) }
+    if ($OverlayVector) { $launchArgs += @('--overlay-vector', $OverlayVector) }
     if ($Rgb) { $launchArgs += '--rgb' }
     if ($Metadata) { $launchArgs += '--show-metadata' }
     if ($Spectral) { $launchArgs += '--show-spectral' }
+    if ($Legend) { $launchArgs += '--show-legend' }
     if ($Theme) { $launchArgs += @('--theme', $Theme) }
+    if ($Pipeline) { $launchArgs += @('--pipeline', $Pipeline) }
+    if ($InputRaster) { $launchArgs += @('--input', $InputRaster) }
+    if ($BatchDir) { $launchArgs += @('--batch-dir', $BatchDir) }
+    if ($OutputDir) { $launchArgs += @('--output-dir', $OutputDir) }
+    if ($ExportMap) {
+        if ([System.IO.Path]::IsPathRooted($ExportMap)) { $mapOut = $ExportMap }
+        else { $mapOut = Join-Path $projectRoot $ExportMap }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $mapOut) | Out-Null
+        $launchArgs += @('--export-map', $mapOut)
+    }
+    if ($MapTitle) { $launchArgs += @('--map-title', $MapTitle) }
 
-    $rawHasSmoke = $AppArgs -and ($AppArgs -contains '--smoke')
-    if ($Smoke -or $rawHasSmoke) {
+    $rawHeadless = $AppArgs -and (
+        ($AppArgs -contains '--smoke') -or
+        ($AppArgs -contains '--pipeline') -or
+        ($AppArgs -contains '--export-map')
+    )
+    if ($Smoke -or $Pipeline -or $ExportMap -or $rawHeadless) {
         $env:QT_QPA_PLATFORM = 'offscreen'
         $validationTemp = Join-Path $buildDir 'validation-tmp'
         New-Item -ItemType Directory -Force -Path $validationTemp | Out-Null

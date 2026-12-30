@@ -1,7 +1,8 @@
-# Build directories
+# Build & third-party SDK directories
 /build/
 /build-*/
 /out/
+/third_party/
 
 # Runtime & release outputs
 /artifacts/

@@ -4,6 +4,7 @@
     [string]$QtRoot = '',
     [string]$GdalRoot = '',
     [string]$BuildDir = '',
+    [bool]$EnableOnnx = $true,
     [switch]$Fresh
 )
 
@@ -16,7 +17,13 @@ if (-not $BuildDir) {
     $BuildDir = Join-Path $projectRoot 'build'
 }
 
-# 1. Locate CMake (prefer PATH, fall back to Visual Studio 2022 bundled CMake via vswhere.exe)
+# 1. Provision Microsoft ONNX Runtime C++ SDK v1.20.1 when enabled
+$ortRoot = Join-Path $projectRoot 'third_party\onnxruntime'
+if ($EnableOnnx) {
+    & (Join-Path $PSScriptRoot 'setup_onnxruntime.ps1') -Destination $ortRoot
+}
+
+# 2. Locate CMake (prefer PATH, fall back to Visual Studio 2022 bundled CMake via vswhere.exe)
 $cmake = $null
 $cmakeCmd = Get-Command cmake.exe -ErrorAction SilentlyContinue
 if ($cmakeCmd) {
@@ -37,7 +44,7 @@ if (-not $cmake) {
     throw 'CMake executable not found on PATH or in Visual Studio 2022.'
 }
 
-# 2. Auto-detect local Qt6 and GDAL prefixes if not explicitly provided
+# 3. Auto-detect local Qt6 and GDAL prefixes if not explicitly provided
 if (-not $QtRoot) {
     if ($env:QT_ROOT_DIR -and (Test-Path (Join-Path $env:QT_ROOT_DIR 'lib\cmake\Qt6\Qt6Config.cmake'))) {
         $QtRoot = $env:QT_ROOT_DIR
@@ -57,7 +64,7 @@ if (-not $GdalRoot) {
     }
 }
 
-# 3. Configure CMake when needed (first build, CMakeLists update, or -Fresh)
+# 4. Configure CMake when needed (first build, CMakeLists update, ONNX flag change, or -Fresh)
 $cacheFile = Join-Path $BuildDir 'CMakeCache.txt'
 $stampFile = Join-Path $BuildDir 'CMakeFiles\generate.stamp'
 $cmakeLists = Join-Path $projectRoot 'CMakeLists.txt'
@@ -80,6 +87,12 @@ if ($needsConfigure) {
         $gdalNorm = $GdalRoot -replace '\\', '/'
         $configureArgs += "-DGDAL_ROOT=$gdalNorm"
     }
+    if ($EnableOnnx) {
+        $ortNorm = $ortRoot -replace '\\', '/'
+        $configureArgs += @('-DOPENRS_ENABLE_ONNXRUNTIME=ON', "-DONNXRUNTIME_ROOT=$ortNorm")
+    } else {
+        $configureArgs += '-DOPENRS_ENABLE_ONNXRUNTIME=OFF'
+    }
     if ($Fresh -and (Test-Path $cacheFile)) {
         $configureArgs = @('--fresh') + $configureArgs
     }
@@ -90,7 +103,7 @@ if ($needsConfigure) {
     }
 }
 
-# 4. Build all enabled targets in parallel
+# 5. Build all enabled targets in parallel
 & $cmake --build $BuildDir --config $Configuration --parallel
 if ($LASTEXITCODE -ne 0) {
     throw "Build ($Configuration) failed with exit code $LASTEXITCODE."

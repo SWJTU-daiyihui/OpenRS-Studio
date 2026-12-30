@@ -117,7 +117,7 @@ try {
         }
     }
 
-    # 3. Bundle MSVC CRT and OpenMP (vcomp140.dll) runtime DLLs when Visual Studio redist is present
+    # 3. Bundle MSVC CRT, OpenMP (vcomp140.dll), and ONNX Runtime C++ DLLs
     if ($vsInstallPath -and $Configuration -eq 'Release') {
         $redistRoot = Join-Path $vsInstallPath 'VC\Redist\MSVC'
         if (Test-Path $redistRoot) {
@@ -128,6 +128,13 @@ try {
                     Copy-Item -Path $_.FullName -Destination (Join-Path $OutputDir $_.Name) -Force
                 }
             }
+        }
+    }
+
+    $ortBin = Join-Path $projectRoot 'third_party\onnxruntime\bin'
+    if (Test-Path $ortBin) {
+        Get-ChildItem -Path $ortBin -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination (Join-Path $OutputDir $_.Name) -Force
         }
     }
 

@@ -9,7 +9,7 @@ on:
 
 jobs:
   build-windows:
-    name: Windows MSVC x64 (Qt6 + GDAL + OpenMP)
+    name: Windows MSVC x64 (Qt6 + GDAL/OGR + OpenMP + ONNX Runtime)
     runs-on: windows-latest
 
     steps:
@@ -35,6 +35,11 @@ jobs:
         run: |
           mamba install -y -n openrs -c conda-forge qt6-main libgdal cmake ninja
 
+      - name: Provision Microsoft ONNX Runtime C++ SDK v1.20.1
+        shell: pwsh
+        run: |
+          ./scripts/setup_onnxruntime.ps1
+
       - name: Configure CMake (Release)
         shell: pwsh
         run: |
@@ -42,18 +47,20 @@ jobs:
           cmake -S . -B build -G "Ninja" `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_PREFIX_PATH="$condaPrefix" `
-            -DOPENRS_ENABLE_OPENMP=ON
+            -DOPENRS_ENABLE_OPENMP=ON `
+            -DOPENRS_ENABLE_ONNXRUNTIME=ON
 
       - name: Build all targets
         shell: pwsh
         run: |
           cmake --build build --config Release --parallel
 
-      - name: Run CTest regression suite
+      - name: Run CTest regression suite (10/10 suites)
         shell: pwsh
         run: |
           $condaPrefix = (conda info --base) + "\envs\openrs\Library"
-          $env:PATH = "$condaPrefix\bin;$env:PATH"
+          $ortBin = "$PWD\third_party\onnxruntime\bin"
+          $env:PATH = "$ortBin;$condaPrefix\bin;$env:PATH"
           $env:PROJ_DATA = "$condaPrefix\share\proj"
           $env:GDAL_DATA = "$condaPrefix\share\gdal"
           $env:QT_QPA_PLATFORM = "offscreen"

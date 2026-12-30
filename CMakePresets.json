@@ -14,7 +14,8 @@
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
-        "OPENRS_ENABLE_OPENMP": "ON"
+        "OPENRS_ENABLE_OPENMP": "ON",
+        "OPENRS_ENABLE_ONNXRUNTIME": "ON"
       }
     },
     {
@@ -25,7 +26,8 @@
       "binaryDir": "${sourceDir}/build-ninja",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "OPENRS_ENABLE_OPENMP": "ON"
+        "OPENRS_ENABLE_OPENMP": "ON",
+        "OPENRS_ENABLE_ONNXRUNTIME": "ON"
       }
     }
   ],
